@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: ElevenLabs API documentation
+    url: https://elevenlabs.io/docs/overview
+    about: "Questions about the underlying API belong here, not this repo."
+  - name: ElevenLabs Python SDK
+    url: https://github.com/elevenlabs/elevenlabs-python
+    about: "SDK-level issues (method renames, new endpoints) belong upstream."

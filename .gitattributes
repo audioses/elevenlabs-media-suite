@@ -1,0 +1,34 @@
+# Normalise line endings for source files.
+# Keeps diffs clean across Windows / macOS / Linux contributors.
+
+# Default: let Git figure it out.
+* text=auto eol=lf
+
+# Python / config / docs → enforce LF
+*.py        text eol=lf
+*.pyi       text eol=lf
+*.toml      text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.md        text eol=lf
+*.txt       text eol=lf
+*.cfg       text eol=lf
+*.ini       text eol=lf
+LICENSE     text eol=lf
+.gitignore  text eol=lf
+.gitattributes text eol=lf
+conftest.py text eol=lf
+
+# Windows-only scripts → keep CRLF
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+*.ps1       text eol=crlf
+
+# Binary formats → never touched
+*.png       binary
+*.jpg       binary
+*.ico       binary
+*.mp3       binary
+*.wav       binary
+*.ogg       binary
+*.flac      binary

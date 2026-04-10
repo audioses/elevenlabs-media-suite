@@ -1,0 +1,55 @@
+# Byte-compiled / cached Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyc
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+!build_release.py
+
+# Test / coverage artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Tool state (oh-my-claudecode, kilocode, etc.)
+.omc/
+.kilocode/
+.claude/
+
+# Generated media — user-local, not source
+sounds/*
+music/*
+voices/*
+dialogue/*
+!sounds/.gitkeep
+!music/.gitkeep
+!voices/.gitkeep
+!dialogue/.gitkeep
+
+# Logs
+*.log
+
+# Secrets (belt-and-braces; keys live in OS keyring)
+.env
+*.key

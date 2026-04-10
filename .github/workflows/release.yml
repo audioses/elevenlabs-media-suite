@@ -1,0 +1,158 @@
+name: Release
+
+# Tag-triggered release workflow.
+#
+# To cut a release:
+#   1. Bump the version in pyproject.toml and src/ui/main.py.
+#   2. Update CHANGELOG.md.
+#   3. git tag v1.1.0 && git push origin v1.1.0
+#
+# This workflow then:
+#   - builds the Windows PyInstaller bundle,
+#   - zips it,
+#   - creates a GitHub Release from the tag,
+#   - attaches the zip as a downloadable asset.
+#
+# macOS / Linux jobs are stubbed out below and can be enabled once
+# you have signing / GTK CI sorted.
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v1.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows bundle
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Run tests before packaging
+        run: pytest -q
+
+      - name: Build PyInstaller bundle
+        run: python build_release.py
+
+      - name: Determine version
+        id: version
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Zip the bundle
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $src = "dist/ElevenLabsDesktop"
+          $out = "dist/ElevenLabsMediaSuite-$version-win64.zip"
+          if (-not (Test-Path $src)) {
+            Write-Error "PyInstaller output not found at $src"
+            exit 1
+          }
+          Compress-Archive -Path "$src/*" -DestinationPath $out -Force
+          Get-ChildItem $out | Format-List
+
+      - name: Upload build artifact (for debugging if release fails)
+        uses: actions/upload-artifact@v4
+        with:
+          name: elevenlabs-media-suite-windows
+          path: dist/ElevenLabsMediaSuite-*-win64.zip
+          if-no-files-found: error
+
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ElevenLabs Media Suite ${{ steps.version.outputs.tag }}
+          body: |
+            Automated release for ${{ steps.version.outputs.tag }}.
+
+            See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) for release notes.
+
+            ## Downloads
+            - **Windows**: `ElevenLabsMediaSuite-${{ steps.version.outputs.version }}-win64.zip`
+              Unzip anywhere and launch `ElevenLabsDesktop.exe`.
+              On first run press `Alt+S` and paste your ElevenLabs API key.
+          files: dist/ElevenLabsMediaSuite-*-win64.zip
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+
+  # ------------------------------------------------------------------
+  # Optional matrix entries — uncomment when you are ready to ship
+  # Linux and macOS bundles.
+  # ------------------------------------------------------------------
+  #
+  # build-linux:
+  #   name: Build Linux bundle
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-python@v5
+  #       with:
+  #         python-version: "3.12"
+  #     - name: Install GTK + build deps for wxPython
+  #       run: |
+  #         sudo apt-get update
+  #         sudo apt-get install -y libgtk-3-dev libnotify-dev libsdl2-dev \
+  #           libsm-dev libxtst-dev libwebkit2gtk-4.1-dev
+  #     - run: pip install -r requirements.txt pyinstaller
+  #     - run: pytest -q
+  #     - run: python build_release.py
+  #     - name: Tarball
+  #       run: tar -czf dist/ElevenLabsMediaSuite-linux.tar.gz -C dist ElevenLabsDesktop
+  #     - uses: softprops/action-gh-release@v2
+  #       with:
+  #         files: dist/ElevenLabsMediaSuite-linux.tar.gz
+  #
+  # build-macos:
+  #   name: Build macOS bundle
+  #   runs-on: macos-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-python@v5
+  #       with:
+  #         python-version: "3.12"
+  #     - run: pip install -r requirements.txt pyinstaller
+  #     - run: pytest -q
+  #     - run: python build_release.py
+  #     - name: Zip .app
+  #       run: |
+  #         cd dist
+  #         zip -r ElevenLabsMediaSuite-macos.zip ElevenLabsDesktop.app || \
+  #         zip -r ElevenLabsMediaSuite-macos.zip ElevenLabsDesktop
+  #     - uses: softprops/action-gh-release@v2
+  #       with:
+  #         files: dist/ElevenLabsMediaSuite-macos.zip

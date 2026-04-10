@@ -1,0 +1,68 @@
+name: Bug report
+description: Report a defect or crash in ElevenLabs Media Suite
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report! Please fill in as
+        much detail as you can. For security vulnerabilities, use the
+        Security tab instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The `APP_VERSION` shown in the app title bar.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 10
+        - Windows 11
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version (if running from source)
+      placeholder: "3.12.1"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: "Minimal sequence of actions to trigger the bug."
+      placeholder: |
+        1. Open the app
+        2. Switch to ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: |
+        Paste the relevant section from the Activity log pane at the
+        bottom of the main window, or from the log file on disk. Make
+        sure no API keys are included.
+      render: text

@@ -1,0 +1,381 @@
+"""Voice Library / Voice Discovery tab.
+
+Supports both "My voices" and the public shared library with rich
+filters (gender, age, accent, language, use cases), in-place preview
+playback, and a one-click "Use in …" router that hands the selected
+voice to another tab (TTS or Dialogue).
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import typing
+
+import wx
+
+from api import voice_library as voice_lib_api
+from config import storage
+from ui.audio_player import play_file
+
+
+_GENDERS = ["all", "male", "female", "neutral"]
+_AGES = ["all", "young", "middle_aged", "old"]
+
+
+class VoiceLibraryPanel(wx.Panel):
+    def __init__(self, parent: wx.Window, client: typing.Any, job_queue: typing.Any) -> None:
+        super().__init__(parent)
+        self.client = client
+        self.job_queue = job_queue
+        self.user_voices: typing.List[typing.Dict[str, typing.Any]] = []
+        self.shared_voices: typing.List[typing.Dict[str, typing.Any]] = []
+        self.selected_voice: typing.Optional[typing.Dict[str, typing.Any]] = None
+        self._preview_cache: typing.Dict[str, str] = {}
+
+        self._build_ui()
+
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        root = wx.BoxSizer(wx.VERTICAL)
+
+        # ---- Source toggle ---------------------------------------------
+        src_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.mine_rb = wx.RadioButton(self, label="&My voices", style=wx.RB_GROUP, name="voiceLibraryMine")
+        self.shared_rb = wx.RadioButton(self, label="&Public library", name="voiceLibraryShared")
+        self.mine_rb.Bind(wx.EVT_RADIOBUTTON, self._on_source_change)
+        self.shared_rb.Bind(wx.EVT_RADIOBUTTON, self._on_source_change)
+        src_row.Add(self.mine_rb, flag=wx.RIGHT, border=12)
+        src_row.Add(self.shared_rb)
+        root.Add(src_row, flag=wx.ALL, border=6)
+
+        # ---- Filters ---------------------------------------------------
+        filter_box = wx.StaticBoxSizer(wx.StaticBox(self, label="Search filters"), wx.VERTICAL)
+
+        top = wx.BoxSizer(wx.HORIZONTAL)
+        top.Add(wx.StaticText(self, label="Search:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.search_ctrl = wx.TextCtrl(self, name="voiceLibrarySearch")
+        top.Add(self.search_ctrl, proportion=1, flag=wx.RIGHT, border=8)
+
+        top.Add(wx.StaticText(self, label="Sort:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.sort_choice = wx.ComboBox(
+            self,
+            choices=["trending", "popularity", "newest"],
+            style=wx.CB_READONLY,
+            name="voiceLibrarySort",
+        )
+        self.sort_choice.SetSelection(0)
+        top.Add(self.sort_choice, flag=wx.RIGHT, border=8)
+
+        self.search_btn = wx.Button(self, label="Search", name="voiceLibrarySearchBtn")
+        self.search_btn.Bind(wx.EVT_BUTTON, self._on_search_clicked)
+        top.Add(self.search_btn)
+        filter_box.Add(top, flag=wx.EXPAND | wx.ALL, border=4)
+
+        mid = wx.BoxSizer(wx.HORIZONTAL)
+        mid.Add(wx.StaticText(self, label="Gender:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.gender_choice = wx.ComboBox(self, choices=_GENDERS, style=wx.CB_READONLY, name="voiceLibraryGender")
+        self.gender_choice.SetSelection(0)
+        mid.Add(self.gender_choice, flag=wx.RIGHT, border=8)
+
+        mid.Add(wx.StaticText(self, label="Age:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.age_choice = wx.ComboBox(self, choices=_AGES, style=wx.CB_READONLY, name="voiceLibraryAge")
+        self.age_choice.SetSelection(0)
+        mid.Add(self.age_choice, flag=wx.RIGHT, border=8)
+
+        mid.Add(wx.StaticText(self, label="Accent:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.accent_ctrl = wx.TextCtrl(self, name="voiceLibraryAccent")
+        self.accent_ctrl.SetToolTip("e.g. british, american, australian")
+        mid.Add(self.accent_ctrl, proportion=1, flag=wx.RIGHT, border=8)
+
+        mid.Add(wx.StaticText(self, label="Language:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.language_ctrl = wx.TextCtrl(self, name="voiceLibraryLanguage")
+        self.language_ctrl.SetToolTip("ISO-ish language name (e.g. en, es, fr)")
+        mid.Add(self.language_ctrl, proportion=1)
+
+        filter_box.Add(mid, flag=wx.EXPAND | wx.ALL, border=4)
+
+        bot = wx.BoxSizer(wx.HORIZONTAL)
+        bot.Add(wx.StaticText(self, label="Use cases:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.use_cases_ctrl = wx.TextCtrl(self, name="voiceLibraryUseCases")
+        self.use_cases_ctrl.SetToolTip("Comma-separated: narration, gaming, advertising…")
+        bot.Add(self.use_cases_ctrl, proportion=1, flag=wx.RIGHT, border=8)
+
+        bot.Add(wx.StaticText(self, label="Descriptives:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        self.descriptives_ctrl = wx.TextCtrl(self, name="voiceLibraryDescriptives")
+        self.descriptives_ctrl.SetToolTip("Comma-separated: calm, warm, dramatic…")
+        bot.Add(self.descriptives_ctrl, proportion=1, flag=wx.RIGHT, border=8)
+
+        self.featured_chk = wx.CheckBox(self, label="Featured only", name="voiceLibraryFeatured")
+        bot.Add(self.featured_chk, flag=wx.ALIGN_CENTER_VERTICAL)
+        filter_box.Add(bot, flag=wx.EXPAND | wx.ALL, border=4)
+
+        root.Add(filter_box, flag=wx.EXPAND | wx.ALL, border=6)
+
+        # ---- Voice list -------------------------------------------------
+        list_box = wx.StaticBoxSizer(wx.StaticBox(self, label="Voices"), wx.VERTICAL)
+        self.voice_list = wx.ListBox(self, style=wx.LB_SINGLE, name="voiceLibraryList")
+        self.voice_list.Bind(wx.EVT_LISTBOX, self._on_voice_selected)
+        list_box.Add(self.voice_list, proportion=1, flag=wx.EXPAND)
+        root.Add(list_box, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
+
+        # ---- Details ----------------------------------------------------
+        details_box = wx.StaticBoxSizer(wx.StaticBox(self, label="Voice details"), wx.VERTICAL)
+        self.voice_name = wx.StaticText(self, label="Select a voice", name="voiceLibraryName")
+        self.voice_desc = wx.StaticText(self, label="", name="voiceLibraryDesc")
+        self.voice_meta = wx.StaticText(self, label="", name="voiceLibraryMeta")
+        self.voice_desc.Wrap(800)
+        details_box.Add(self.voice_name, flag=wx.LEFT | wx.TOP, border=4)
+        details_box.Add(self.voice_meta, flag=wx.LEFT, border=4)
+        details_box.Add(self.voice_desc, flag=wx.LEFT | wx.BOTTOM, border=4)
+        root.Add(details_box, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=6)
+
+        # ---- Actions ----------------------------------------------------
+        action_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.preview_btn = wx.Button(self, label="&Preview", name="voiceLibraryPreview")
+        self.preview_btn.Bind(wx.EVT_BUTTON, self._on_preview)
+        self.preview_btn.Disable()
+        action_row.Add(self.preview_btn, flag=wx.RIGHT, border=6)
+
+        self.use_tts_btn = wx.Button(self, label="Use in &TTS", name="voiceLibraryUseTts")
+        self.use_tts_btn.Bind(wx.EVT_BUTTON, lambda _e: self._route_voice("tts"))
+        self.use_tts_btn.Disable()
+        action_row.Add(self.use_tts_btn, flag=wx.RIGHT, border=6)
+
+        self.use_dialogue_btn = wx.Button(self, label="Use in &Dialogue", name="voiceLibraryUseDialogue")
+        self.use_dialogue_btn.Bind(wx.EVT_BUTTON, lambda _e: self._route_voice("dialogue"))
+        self.use_dialogue_btn.Disable()
+        action_row.Add(self.use_dialogue_btn, flag=wx.RIGHT, border=6)
+
+        self.copy_id_btn = wx.Button(self, label="Copy voice ID", name="voiceLibraryCopyId")
+        self.copy_id_btn.Bind(wx.EVT_BUTTON, self._on_copy_id)
+        self.copy_id_btn.Disable()
+        action_row.Add(self.copy_id_btn)
+        root.Add(action_row, flag=wx.ALIGN_RIGHT | wx.ALL, border=6)
+
+        self.status = wx.StaticText(self, label="", name="voiceLibraryStatus")
+        root.Add(self.status, flag=wx.LEFT | wx.BOTTOM, border=6)
+
+        self.SetSizer(root)
+        self._load_user_voices()
+
+    # ------------------------------------------------------------------
+    # Source switching
+    # ------------------------------------------------------------------
+    def _on_source_change(self, _event: wx.Event) -> None:
+        if self.mine_rb.GetValue():
+            self._load_user_voices()
+        else:
+            self._load_shared_voices()
+
+    def _get_api_key(self) -> typing.Optional[str]:
+        return storage.load_api_key()
+
+    def _load_user_voices(self) -> None:
+        api_key = self._get_api_key()
+        if not api_key:
+            self.status.SetLabel("API key not configured (open Settings).")
+            return
+        self.status.SetLabel("Loading your voices…")
+
+        def job_func() -> typing.Any:
+            return voice_lib_api.get_user_voices(api_key=api_key)
+
+        def on_complete(job: typing.Any) -> None:
+            if job.error is not None:
+                wx.CallAfter(self.status.SetLabel, f"Failed: {job.error}")
+                return
+            wx.CallAfter(self._populate_user_voices, job.result or [])
+
+        self.job_queue.submit(job_func, callback=on_complete)
+
+    def _populate_user_voices(self, voices: typing.List[typing.Dict[str, typing.Any]]) -> None:
+        self.user_voices = voices
+        self.voice_list.Clear()
+        for v in voices:
+            self.voice_list.Append(v.get("name", "?"))
+        self.status.SetLabel(f"{len(voices)} personal voice(s)")
+
+    def _load_shared_voices(self) -> None:
+        api_key = self._get_api_key()
+        if not api_key:
+            self.status.SetLabel("API key not configured (open Settings).")
+            return
+        self.status.SetLabel("Searching voice library…")
+
+        search = self.search_ctrl.GetValue().strip() or None
+        sort = self.sort_choice.GetValue()
+        gender = self.gender_choice.GetValue()
+        age = self.age_choice.GetValue()
+        accent = self.accent_ctrl.GetValue().strip() or None
+        language = self.language_ctrl.GetValue().strip() or None
+        use_cases_raw = self.use_cases_ctrl.GetValue().strip()
+        use_cases = [s.strip() for s in use_cases_raw.split(",") if s.strip()] or None
+        descriptives_raw = self.descriptives_ctrl.GetValue().strip()
+        descriptives = [s.strip() for s in descriptives_raw.split(",") if s.strip()] or None
+        featured = self.featured_chk.GetValue() or None
+
+        def job_func() -> typing.Any:
+            return voice_lib_api.get_shared_voices(
+                api_key=api_key,
+                search=search,
+                sort=sort,
+                gender=gender,
+                age=age,
+                accent=accent,
+                language=language,
+                use_cases=use_cases,
+                descriptives=descriptives,
+                featured=featured,
+            )
+
+        def on_complete(job: typing.Any) -> None:
+            if job.error is not None:
+                wx.CallAfter(self.status.SetLabel, f"Failed: {job.error}")
+                return
+            wx.CallAfter(self._populate_shared_voices, job.result or {})
+
+        self.job_queue.submit(job_func, callback=on_complete)
+
+    def _populate_shared_voices(self, result: typing.Mapping[str, typing.Any]) -> None:
+        voices = list(result.get("voices", []))
+        self.shared_voices = voices
+        self.voice_list.Clear()
+        for v in voices:
+            label = v.get("name") or v.get("voice_id") or "?"
+            self.voice_list.Append(label)
+        total = result.get("total_count", len(voices))
+        self.status.SetLabel(f"Found {len(voices)} of {total} voice(s)")
+
+    def _on_search_clicked(self, _event: wx.Event) -> None:
+        if self.shared_rb.GetValue():
+            self._load_shared_voices()
+        else:
+            # Client-side filter on user voices
+            query = self.search_ctrl.GetValue().strip().lower()
+            if not query:
+                self._populate_user_voices(self.user_voices)
+                return
+            filtered = [
+                v for v in self.user_voices if query in (v.get("name") or "").lower()
+            ]
+            self.voice_list.Clear()
+            for v in filtered:
+                self.voice_list.Append(v.get("name", "?"))
+            self.status.SetLabel(f"Filtered to {len(filtered)} personal voice(s)")
+
+    # ------------------------------------------------------------------
+    # Selection
+    # ------------------------------------------------------------------
+    def _current_source(self) -> typing.List[typing.Dict[str, typing.Any]]:
+        return self.user_voices if self.mine_rb.GetValue() else self.shared_voices
+
+    def _on_voice_selected(self, _event: wx.Event) -> None:
+        idx = self.voice_list.GetSelection()
+        source = self._current_source()
+        if idx == wx.NOT_FOUND or idx >= len(source):
+            return
+        voice = source[idx]
+        self.selected_voice = voice
+        name = voice.get("name", "?")
+        vid = voice.get("voice_id", "?")
+
+        # Shared library voices carry demographics either at the top level
+        # or under a ``labels`` dict; prefer top-level but fall back to
+        # ``labels`` when present. Using an explicit helper avoids the
+        # operator-precedence pitfall of a chained ``or ... if ... else``.
+        labels = voice.get("labels") if isinstance(voice.get("labels"), dict) else {}
+
+        def _field(key: str) -> str:
+            return str(voice.get(key) or labels.get(key) or "")
+
+        gender = _field("gender")
+        age = _field("age")
+        accent = _field("accent")
+        language = _field("language")
+        meta_bits = [b for b in (gender, age, accent, language) if b]
+        self.voice_name.SetLabel(f"{name}  ·  {vid}")
+        self.voice_meta.SetLabel(" · ".join(str(b) for b in meta_bits))
+        desc = voice.get("description") or ""
+        self.voice_desc.SetLabel(desc[:400] + ("…" if len(desc) > 400 else ""))
+
+        has_preview = bool(voice.get("preview_url"))
+        self.preview_btn.Enable(has_preview)
+        self.use_tts_btn.Enable(True)
+        self.use_dialogue_btn.Enable(True)
+        self.copy_id_btn.Enable(True)
+
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
+    def _on_preview(self, _event: wx.Event) -> None:
+        if not self.selected_voice:
+            return
+        preview_url = self.selected_voice.get("preview_url")
+        if not preview_url:
+            wx.MessageBox("This voice has no preview available.", "Preview", wx.OK | wx.ICON_INFORMATION)
+            return
+
+        cached = self._preview_cache.get(preview_url)
+        if cached and os.path.exists(cached):
+            try:
+                play_file(cached)
+                return
+            except Exception as exc:  # noqa: BLE001
+                wx.MessageBox(f"Failed to play cached preview: {exc}", "Error", wx.OK | wx.ICON_ERROR)
+                return
+
+        self.status.SetLabel("Downloading preview…")
+
+        def job_func() -> typing.Any:
+            data = voice_lib_api.fetch_preview_bytes(preview_url)
+            fd, path = tempfile.mkstemp(suffix=".mp3", prefix="voice_preview_")
+            os.close(fd)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            return path
+
+        def on_complete(job: typing.Any) -> None:
+            if job.error is not None:
+                wx.CallAfter(self.status.SetLabel, f"Preview failed: {job.error}")
+                return
+            path = job.result
+            self._preview_cache[preview_url] = path
+            wx.CallAfter(self._play_preview, path)
+
+        self.job_queue.submit(job_func, callback=on_complete)
+
+    def _play_preview(self, path: str) -> None:
+        try:
+            play_file(path)
+            self.status.SetLabel("Playing preview.")
+        except Exception as exc:  # noqa: BLE001
+            wx.MessageBox(f"Failed to play preview: {exc}", "Error", wx.OK | wx.ICON_ERROR)
+
+    def _route_voice(self, target: str) -> None:
+        if not self.selected_voice:
+            return
+        voice_id = self.selected_voice.get("voice_id")
+        voice_name = self.selected_voice.get("name", "")
+        if not voice_id:
+            return
+        frame = wx.GetTopLevelParent(self)
+        router = getattr(frame, "use_voice", None)
+        if callable(router):
+            router(target, voice_id, voice_name)
+            self.status.SetLabel(f"Sent '{voice_name}' to {target}")
+        else:
+            # Fallback: copy to clipboard.
+            if wx.TheClipboard.Open():
+                wx.TheClipboard.SetData(wx.TextDataObject(voice_id))
+                wx.TheClipboard.Close()
+            self.status.SetLabel(f"Clipboard: {voice_id}")
+
+    def _on_copy_id(self, _event: wx.Event) -> None:
+        if not self.selected_voice:
+            return
+        voice_id = self.selected_voice.get("voice_id", "")
+        if voice_id and wx.TheClipboard.Open():
+            wx.TheClipboard.SetData(wx.TextDataObject(voice_id))
+            wx.TheClipboard.Close()
+            self.status.SetLabel(f"Copied: {voice_id}")
