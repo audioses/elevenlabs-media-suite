@@ -50,19 +50,33 @@ class TestMusicAPI(unittest.TestCase):
         
         # Mock sdk.music.compose
         self.mock_sdk.music.compose.return_value = iter([b"plan_audio"])
-        
-        plan = {"parts": ["intro"]}
+
+        # A UI-built plan: loose section missing negative_local_styles and
+        # with no lines. The wrapper must normalize it so SongSection
+        # validates (this was the broken compose/plan path).
+        plan = {
+            "positive_global_styles": ["jazz"],
+            "sections": [
+                {"section_name": "intro", "positive_local_styles": ["soft"], "duration_ms": 5000}
+            ],
+        }
         audio = music.generate_music(
             composition_plan=plan,
             api_key="test_key"
         )
-        
+
         # Verify SDK usage
         self.mock_sdk.music.compose.assert_called_once()
         kwargs = self.mock_sdk.music.compose.call_args.kwargs
-        self.assertEqual(kwargs['composition_plan'], plan)
+        sent = kwargs['composition_plan']
+        sent_dict = sent.model_dump() if hasattr(sent, "model_dump") else sent
+        self.assertEqual(sent_dict["positive_global_styles"], ["jazz"])
+        section = sent_dict["sections"][0]
+        self.assertEqual(section["section_name"], "intro")
+        self.assertEqual(section["negative_local_styles"], [])  # filled by normalizer
+        self.assertEqual(section["lines"], [])  # filled by normalizer
         self.assertIsNone(kwargs.get('prompt'))
-        
+
         self.assertEqual(audio, b"plan_audio")
 
     def test_create_composition_plan(self):

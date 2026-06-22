@@ -20,7 +20,7 @@ from api.models import LATEST, selector_choices
 from config import logger as app_logger
 from config import naming, storage
 from ui.audio_player import play_file
-
+from ui.voice_picker import VoicePicker
 
 _FORMAT_MAP = {
     "mp3": ".mp3",
@@ -41,9 +41,9 @@ class TtsPanel(wx.Panel):
         self.job_queue = job_queue
         self.logger = logger
         self.log = app_logger.get_logger("ui.tts")
-        self.client: typing.Optional[ElevenLabsClient] = None
-        self.available_voices: typing.List[typing.Dict[str, typing.Any]] = []
-        self.latest_audio_path: typing.Optional[str] = None
+        self.client: ElevenLabsClient | None = None
+        self.available_voices: list[dict[str, typing.Any]] = []
+        self.latest_audio_path: str | None = None
 
         self._build_ui()
         self._load_voices_async()
@@ -65,15 +65,13 @@ class TtsPanel(wx.Panel):
         sizer.Add(self.text_ctrl, flag=wx.EXPAND | wx.ALL, border=6)
 
         row = wx.BoxSizer(wx.HORIZONTAL)
-        row.Add(
-            wx.StaticText(self, label="&Voice:"),
-            flag=wx.RIGHT | wx.ALIGN_CENTER_VERTICAL,
-            border=4,
+        self.voice_picker = VoicePicker(
+            self,
+            label="&Voice:",
+            name_prefix="ttsVoice",
+            combo_size=(220, -1),
         )
-        self.voice_choice = wx.ComboBox(
-            self, choices=[], style=wx.CB_READONLY, name="ttsVoiceSelect", size=(220, -1)
-        )
-        row.Add(self.voice_choice, flag=wx.RIGHT, border=12)
+        row.Add(self.voice_picker, proportion=1, flag=wx.RIGHT, border=12)
 
         row.Add(
             wx.StaticText(self, label="&Model:"),
@@ -117,6 +115,90 @@ class TtsPanel(wx.Panel):
         self.style_slider = wx.Slider(self, value=0, minValue=0, maxValue=100)
         settings_box.Add(self.style_slider, proportion=1, flag=wx.EXPAND)
         sizer.Add(settings_box, flag=wx.EXPAND | wx.ALL, border=6)
+
+        # ---- Advanced options (collapsible) ----------------------------
+        self.advanced_pane = wx.CollapsiblePane(
+            self, label="Advanced options", style=wx.CP_DEFAULT_STYLE | wx.CP_NO_TLW_RESIZE
+        )
+        self.advanced_pane.Bind(wx.EVT_COLLAPSIBLEPANE_CHANGED, self._on_advanced_toggle)
+        adv_win = self.advanced_pane.GetPane()
+        adv_grid = wx.FlexGridSizer(rows=0, cols=4, hgap=8, vgap=6)
+        adv_grid.AddGrowableCol(1, 1)
+        adv_grid.AddGrowableCol(3, 1)
+
+        def _label(text: str) -> wx.StaticText:
+            return wx.StaticText(adv_win, label=text)
+
+        adv_grid.Add(_label("Language code:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.language_code_ctrl = wx.TextCtrl(adv_win, size=(70, -1), name="ttsLanguageCode")
+        self.language_code_ctrl.SetHint("en, es, fr…")
+        adv_grid.Add(self.language_code_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Seed:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.seed_ctrl = wx.TextCtrl(adv_win, size=(100, -1), name="ttsSeed")
+        self.seed_ctrl.SetHint("0–4294967295")
+        adv_grid.Add(self.seed_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Text normalization:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.text_norm_choice = wx.ComboBox(
+            adv_win,
+            choices=["(default)", "auto", "on", "off", "apply_english"],
+            style=wx.CB_READONLY,
+            name="ttsTextNorm",
+        )
+        self.text_norm_choice.SetSelection(0)
+        adv_grid.Add(self.text_norm_choice, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Streaming latency:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.latency_choice = wx.ComboBox(
+            adv_win,
+            choices=["(default)", "0", "1", "2", "3", "4"],
+            style=wx.CB_READONLY,
+            name="ttsLatency",
+        )
+        self.latency_choice.SetSelection(0)
+        adv_grid.Add(self.latency_choice, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Previous text:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.ALIGN_TOP)
+        self.prev_text_ctrl = wx.TextCtrl(adv_win, style=wx.TE_MULTILINE, size=(-1, 50), name="ttsPrevText")
+        self.prev_text_ctrl.SetToolTip("Text that came before this line (improves prosody continuity)")
+        adv_grid.Add(self.prev_text_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Next text:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.ALIGN_TOP)
+        self.next_text_ctrl = wx.TextCtrl(adv_win, style=wx.TE_MULTILINE, size=(-1, 50), name="ttsNextText")
+        self.next_text_ctrl.SetToolTip("Text that comes after this line")
+        adv_grid.Add(self.next_text_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Previous request IDs:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.prev_ids_ctrl = wx.TextCtrl(adv_win, name="ttsPrevIds")
+        self.prev_ids_ctrl.SetHint("comma-separated (max 3)")
+        adv_grid.Add(self.prev_ids_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Next request IDs:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.next_ids_ctrl = wx.TextCtrl(adv_win, name="ttsNextIds")
+        self.next_ids_ctrl.SetHint("comma-separated (max 3)")
+        adv_grid.Add(self.next_ids_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(_label("Pronunciation dicts:"), flag=wx.ALIGN_CENTER_VERTICAL)
+        self.pron_dicts_ctrl = wx.TextCtrl(adv_win, name="ttsPronDicts")
+        self.pron_dicts_ctrl.SetHint("dict_id:version_id, … (max 3)")
+        adv_grid.Add(self.pron_dicts_ctrl, flag=wx.EXPAND)
+
+        self.zero_retention_chk = wx.CheckBox(
+            adv_win, label="Zero retention (enterprise)", name="ttsZeroRetention"
+        )
+        self.zero_retention_chk.SetToolTip("Disables history features; enterprise accounts only")
+        adv_grid.Add(self.zero_retention_chk, flag=wx.ALIGN_CENTER_VERTICAL)
+
+        self.pvc_as_ivc_chk = wx.CheckBox(
+            adv_win, label="Use PVC as IVC", name="ttsPvcAsIvc"
+        )
+        adv_grid.Add(self.pvc_as_ivc_chk, flag=wx.ALIGN_CENTER_VERTICAL)
+
+        adv_win_sizer = wx.BoxSizer(wx.VERTICAL)
+        adv_win_sizer.Add(adv_grid, proportion=1, flag=wx.EXPAND | wx.ALL, border=4)
+        adv_win.SetSizer(adv_win_sizer)
+        sizer.Add(self.advanced_pane, flag=wx.EXPAND | wx.ALL, border=6)
 
         # ---- Actions ----------------------------------------------------
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -164,38 +246,99 @@ class TtsPanel(wx.Panel):
 
         threading.Thread(target=worker, daemon=True, name="tts-voices").start()
 
-    def _on_voices_loaded(self, voices: typing.List[typing.Dict[str, typing.Any]]) -> None:
+    def _on_voices_loaded(self, voices: list[dict[str, typing.Any]]) -> None:
+        if not voices:
+            voices = [
+                {"voice_id": tts_api.DEFAULT_VOICE_ID, "name": "Rachel"}
+            ]
         self.available_voices = voices
-        labels = [f"{v.get('name') or v.get('voice_id')} ({v.get('voice_id')})" for v in voices]
-        if not labels:
-            labels = [f"Rachel ({tts_api.DEFAULT_VOICE_ID})"]
-        self.voice_choice.Set(labels)
-        self.voice_choice.SetSelection(0)
+        self.voice_picker.set_voices(voices)
         self.status.SetLabel(f"Loaded {len(voices)} voices")
 
     def use_voice(self, voice_id: str, voice_name: str = "") -> None:
         """Called by the main window when another tab hands a voice here."""
         if not voice_id:
             return
-        # Make sure the voice is present in the combobox; append if missing.
-        for idx, v in enumerate(self.available_voices):
-            if v.get("voice_id") == voice_id:
-                self.voice_choice.SetSelection(idx)
-                return
-        label = f"{voice_name or voice_id} ({voice_id})"
-        self.available_voices.append({"voice_id": voice_id, "name": voice_name or voice_id})
-        self.voice_choice.Append(label)
-        self.voice_choice.SetSelection(self.voice_choice.GetCount() - 1)
+        if self.voice_picker.select_voice_id(voice_id):
+            return
+        voice = {"voice_id": voice_id, "name": voice_name or voice_id}
+        self.available_voices.append(voice)
+        self.voice_picker.append_voice(voice)
 
     # ------------------------------------------------------------------
-    def _selected_voice_id(self) -> typing.Optional[str]:
-        idx = self.voice_choice.GetSelection()
-        if idx == wx.NOT_FOUND or idx >= len(self.available_voices):
-            value = self.voice_choice.GetValue()
-            if "(" in value and value.endswith(")"):
-                return value.split("(")[-1].rstrip(")")
+    def _selected_voice_id(self) -> str | None:
+        return self.voice_picker.selected_voice_id()
+
+    def _on_advanced_toggle(self, _event: wx.Event) -> None:
+        self.Layout()
+        self.Refresh()
+
+    @staticmethod
+    def _parse_int(raw: str) -> int | None:
+        raw = (raw or "").strip()
+        if not raw:
             return None
-        return self.available_voices[idx].get("voice_id")
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _parse_csv(raw: str, limit: int = 3) -> list[str] | None:
+        raw = (raw or "").strip()
+        if not raw:
+            return None
+        items = [s.strip() for s in raw.split(",") if s.strip()]
+        return items[:limit] or None
+
+    @staticmethod
+    def _parse_pron_dicts(
+        raw: str,
+    ) -> list[dict[str, str]] | None:
+        raw = (raw or "").strip()
+        if not raw:
+            return None
+        result: list[dict[str, str]] = []
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                dict_id, version_id = entry.split(":", 1)
+                result.append(
+                    {
+                        "pronunciation_dictionary_id": dict_id.strip(),
+                        "version_id": version_id.strip(),
+                    }
+                )
+            else:
+                result.append({"pronunciation_dictionary_id": entry})
+        return result[:3] or None
+
+    def _collect_advanced(self) -> dict[str, typing.Any]:
+        norm = self.text_norm_choice.GetValue()
+        if norm == "(default)":
+            norm_val: str | None = None
+        else:
+            norm_val = norm
+        latency_raw = self.latency_choice.GetValue()
+        latency_val = self._parse_int(latency_raw) if latency_raw != "(default)" else None
+
+        return {
+            "language_code": self.language_code_ctrl.GetValue().strip() or None,
+            "seed": self._parse_int(self.seed_ctrl.GetValue()),
+            "previous_text": self.prev_text_ctrl.GetValue().strip() or None,
+            "next_text": self.next_text_ctrl.GetValue().strip() or None,
+            "previous_request_ids": self._parse_csv(self.prev_ids_ctrl.GetValue()),
+            "next_request_ids": self._parse_csv(self.next_ids_ctrl.GetValue()),
+            "pronunciation_dictionary_locators": self._parse_pron_dicts(
+                self.pron_dicts_ctrl.GetValue()
+            ),
+            "apply_text_normalization": norm_val,
+            "optimize_streaming_latency": latency_val,
+            "enable_logging": False if self.zero_retention_chk.GetValue() else None,
+            "use_pvc_as_ivc": True if self.pvc_as_ivc_chk.GetValue() else None,
+        }
 
     def on_generate(self, _event: wx.Event) -> None:
         text = self.text_ctrl.GetValue().strip()
@@ -219,6 +362,10 @@ class TtsPanel(wx.Panel):
             "style": self.style_slider.GetValue() / 100.0,
         }
 
+        advanced = self._collect_advanced()
+        # Strip None values so we only meta-log fields the user actually set.
+        advanced_meta = {k: v for k, v in advanced.items() if v is not None}
+
         meta = {
             "kind": "tts",
             "prompt": text,
@@ -226,6 +373,7 @@ class TtsPanel(wx.Panel):
             "model": model or LATEST["tts"],
             "format": fmt,
             "voice_settings": voice_settings,
+            "advanced": advanced_meta,
         }
         audio_path, _ = naming.next_asset_path("voices", text, suffix, meta=meta)
 
@@ -242,6 +390,7 @@ class TtsPanel(wx.Panel):
                 model=model,
                 voice_settings=voice_settings,
                 fmt=fmt,
+                **{k: v for k, v in advanced.items() if v is not None},
             )
             with open(audio_path, "wb") as fh:
                 fh.write(audio_bytes)
@@ -260,7 +409,7 @@ class TtsPanel(wx.Panel):
         wx.MessageBox(f"TTS failed: {message}", "Error", wx.OK | wx.ICON_ERROR)
         self.generate_btn.Enable()
 
-    def _on_job_success(self, path: typing.Optional[str]) -> None:
+    def _on_job_success(self, path: str | None) -> None:
         self.latest_audio_path = path
         self.status.SetLabel(f"Saved: {os.path.basename(path or '')}")
         self.generate_btn.Enable()

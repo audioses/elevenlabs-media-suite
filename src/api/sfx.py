@@ -16,13 +16,13 @@ log = logging.getLogger("elevensdk.api.sfx")
 def generate_sfx(
     text: str,
     *,
-    duration_seconds: typing.Optional[float] = None,
-    prompt_influence: typing.Optional[float] = None,
-    loop: typing.Optional[bool] = None,
+    duration_seconds: float | None = None,
+    prompt_influence: float | None = None,
+    loop: bool | None = None,
     output_format: str = "mp3_44100_128",
-    model_id: typing.Optional[str] = None,
-    api_key: typing.Optional[str] = None,
-) -> typing.Tuple[bytes, str]:
+    model_id: str | None = None,
+    api_key: str | None = None,
+) -> tuple[bytes, str]:
     """Generate a sound effect from a natural-language prompt.
 
     Args:
@@ -42,7 +42,7 @@ def generate_sfx(
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
     resolved_model = resolve_model("sfx", model_id) or LATEST["sfx"]
 
-    kwargs: typing.Dict[str, typing.Any] = {
+    kwargs: dict[str, typing.Any] = {
         "text": text,
         "model_id": resolved_model,
         "output_format": output_format,

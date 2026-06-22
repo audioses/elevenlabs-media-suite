@@ -16,7 +16,7 @@ import wx
 
 from api import voice_library as voice_lib_api
 from config import storage
-from ui.audio_player import play_file
+from ui.audio_player import play_file, stop_all as _audio_stop_all
 
 
 _GENDERS = ["all", "male", "female", "neutral"]
@@ -53,11 +53,22 @@ class VoiceLibraryPanel(wx.Panel):
         filter_box = wx.StaticBoxSizer(wx.StaticBox(self, label="Search filters"), wx.VERTICAL)
 
         top = wx.BoxSizer(wx.HORIZONTAL)
-        top.Add(wx.StaticText(self, label="Search:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
-        self.search_ctrl = wx.TextCtrl(self, name="voiceLibrarySearch")
+        top.Add(
+            wx.StaticText(self, label="&Search:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.search_ctrl = wx.TextCtrl(
+            self, style=wx.TE_PROCESS_ENTER, name="voiceLibrarySearch"
+        )
+        self.search_ctrl.SetToolTip("Press Enter to search")
         top.Add(self.search_ctrl, proportion=1, flag=wx.RIGHT, border=8)
 
-        top.Add(wx.StaticText(self, label="Sort:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
+        top.Add(
+            wx.StaticText(self, label="Sort:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
         self.sort_choice = wx.ComboBox(
             self,
             choices=["trending", "popularity", "newest"],
@@ -65,11 +76,7 @@ class VoiceLibraryPanel(wx.Panel):
             name="voiceLibrarySort",
         )
         self.sort_choice.SetSelection(0)
-        top.Add(self.sort_choice, flag=wx.RIGHT, border=8)
-
-        self.search_btn = wx.Button(self, label="Search", name="voiceLibrarySearchBtn")
-        self.search_btn.Bind(wx.EVT_BUTTON, self._on_search_clicked)
-        top.Add(self.search_btn)
+        top.Add(self.sort_choice)
         filter_box.Add(top, flag=wx.EXPAND | wx.ALL, border=4)
 
         mid = wx.BoxSizer(wx.HORIZONTAL)
@@ -84,38 +91,90 @@ class VoiceLibraryPanel(wx.Panel):
         mid.Add(self.age_choice, flag=wx.RIGHT, border=8)
 
         mid.Add(wx.StaticText(self, label="Accent:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
-        self.accent_ctrl = wx.TextCtrl(self, name="voiceLibraryAccent")
-        self.accent_ctrl.SetToolTip("e.g. british, american, australian")
+        self.accent_ctrl = wx.TextCtrl(
+            self, style=wx.TE_PROCESS_ENTER, name="voiceLibraryAccent"
+        )
+        self.accent_ctrl.SetToolTip("e.g. british, american, australian — press Enter to search")
         mid.Add(self.accent_ctrl, proportion=1, flag=wx.RIGHT, border=8)
 
         mid.Add(wx.StaticText(self, label="Language:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
-        self.language_ctrl = wx.TextCtrl(self, name="voiceLibraryLanguage")
-        self.language_ctrl.SetToolTip("ISO-ish language name (e.g. en, es, fr)")
+        self.language_ctrl = wx.TextCtrl(
+            self, style=wx.TE_PROCESS_ENTER, name="voiceLibraryLanguage"
+        )
+        self.language_ctrl.SetToolTip(
+            "ISO-ish language name (e.g. en, es, fr) — press Enter to search"
+        )
         mid.Add(self.language_ctrl, proportion=1)
 
         filter_box.Add(mid, flag=wx.EXPAND | wx.ALL, border=4)
 
         bot = wx.BoxSizer(wx.HORIZONTAL)
         bot.Add(wx.StaticText(self, label="Use cases:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
-        self.use_cases_ctrl = wx.TextCtrl(self, name="voiceLibraryUseCases")
-        self.use_cases_ctrl.SetToolTip("Comma-separated: narration, gaming, advertising…")
+        self.use_cases_ctrl = wx.TextCtrl(
+            self, style=wx.TE_PROCESS_ENTER, name="voiceLibraryUseCases"
+        )
+        self.use_cases_ctrl.SetToolTip(
+            "Comma-separated: narration, gaming, advertising… — press Enter to search"
+        )
         bot.Add(self.use_cases_ctrl, proportion=1, flag=wx.RIGHT, border=8)
 
         bot.Add(wx.StaticText(self, label="Descriptives:"), flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=4)
-        self.descriptives_ctrl = wx.TextCtrl(self, name="voiceLibraryDescriptives")
-        self.descriptives_ctrl.SetToolTip("Comma-separated: calm, warm, dramatic…")
+        self.descriptives_ctrl = wx.TextCtrl(
+            self, style=wx.TE_PROCESS_ENTER, name="voiceLibraryDescriptives"
+        )
+        self.descriptives_ctrl.SetToolTip(
+            "Comma-separated: calm, warm, dramatic… — press Enter to search"
+        )
         bot.Add(self.descriptives_ctrl, proportion=1, flag=wx.RIGHT, border=8)
 
         self.featured_chk = wx.CheckBox(self, label="Featured only", name="voiceLibraryFeatured")
         bot.Add(self.featured_chk, flag=wx.ALIGN_CENTER_VERTICAL)
         filter_box.Add(bot, flag=wx.EXPAND | wx.ALL, border=4)
 
+        # Search button lives at the end of all filter fields so the user
+        # fills top-to-bottom and ends on the action button. Alt+G triggers
+        # it from anywhere in the filter box.
+        action_bar = wx.BoxSizer(wx.HORIZONTAL)
+        action_bar.AddStretchSpacer()
+        self.search_btn = wx.Button(
+            self, label="&Go search", name="voiceLibrarySearchBtn"
+        )
+        self.search_btn.SetDefault()
+        self.search_btn.SetToolTip(
+            "Search the voice library with the filters above (Alt+G or Enter in any field)"
+        )
+        self.search_btn.Bind(wx.EVT_BUTTON, self._on_search_clicked)
+        action_bar.Add(self.search_btn)
+        filter_box.Add(action_bar, flag=wx.EXPAND | wx.ALL, border=4)
+
+        # Press Enter in any text field to trigger a search.
+        for ctrl in (
+            self.search_ctrl,
+            self.accent_ctrl,
+            self.language_ctrl,
+            self.use_cases_ctrl,
+            self.descriptives_ctrl,
+        ):
+            ctrl.Bind(wx.EVT_TEXT_ENTER, self._on_search_clicked)
+
         root.Add(filter_box, flag=wx.EXPAND | wx.ALL, border=6)
 
         # ---- Voice list -------------------------------------------------
         list_box = wx.StaticBoxSizer(wx.StaticBox(self, label="Voices"), wx.VERTICAL)
+        # StaticText immediately before the ListBox carries the mnemonic —
+        # wx forwards Alt+R focus to the next tabbable control (the list).
+        list_box.Add(
+            wx.StaticText(
+                self, label="&Results (use arrow keys to browse):", name="voiceLibraryListLabel"
+            ),
+            flag=wx.LEFT | wx.TOP,
+            border=4,
+        )
         self.voice_list = wx.ListBox(self, style=wx.LB_SINGLE, name="voiceLibraryList")
+        self.voice_list.SetToolTip("Alt+R focuses this list. Enter plays a preview.")
         self.voice_list.Bind(wx.EVT_LISTBOX, self._on_voice_selected)
+        self.voice_list.Bind(wx.EVT_LISTBOX_DCLICK, lambda _e: self._on_preview(None))
+        self.voice_list.Bind(wx.EVT_KEY_DOWN, self._on_list_key)
         list_box.Add(self.voice_list, proportion=1, flag=wx.EXPAND)
         root.Add(list_box, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
 
@@ -270,6 +329,14 @@ class VoiceLibraryPanel(wx.Panel):
     def _current_source(self) -> typing.List[typing.Dict[str, typing.Any]]:
         return self.user_voices if self.mine_rb.GetValue() else self.shared_voices
 
+    def _on_list_key(self, event: wx.KeyEvent) -> None:
+        """Enter plays a preview. Everything else propagates normally."""
+        code = event.GetKeyCode()
+        if code in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+            self._on_preview(None)
+            return
+        event.Skip()
+
     def _on_voice_selected(self, _event: wx.Event) -> None:
         idx = self.voice_list.GetSelection()
         source = self._current_source()
@@ -308,13 +375,20 @@ class VoiceLibraryPanel(wx.Panel):
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
-    def _on_preview(self, _event: wx.Event) -> None:
+    def _on_preview(self, _event: typing.Optional[wx.Event]) -> None:
         if not self.selected_voice:
             return
         preview_url = self.selected_voice.get("preview_url")
         if not preview_url:
             wx.MessageBox("This voice has no preview available.", "Preview", wx.OK | wx.ICON_INFORMATION)
             return
+
+        # Stop any previous playback first so streams do not stack up
+        # — stacked simpleaudio streams eventually crash the process.
+        try:
+            _audio_stop_all()
+        except Exception:  # noqa: BLE001
+            pass
 
         cached = self._preview_cache.get(preview_url)
         if cached and os.path.exists(cached):

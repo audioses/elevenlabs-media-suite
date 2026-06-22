@@ -10,13 +10,11 @@ Source: https://elevenlabs.io/docs/overview/models (April 2026).
 
 from __future__ import annotations
 
-import typing
-
 # Mapping of feature key → latest recommended model ID.
-LATEST: typing.Dict[str, str] = {
+LATEST: dict[str, str] = {
     "tts": "eleven_v3",
     "dialogue": "eleven_v3",
-    "music": "music_v1",
+    "music": "music_v2",
     "sfx": "eleven_text_to_sound_v2",
     "stt": "scribe_v2",
     "stt_realtime": "scribe_v2_realtime",
@@ -26,7 +24,7 @@ LATEST: typing.Dict[str, str] = {
 
 
 # All supported IDs per feature, in descending recommendation order.
-CHOICES: typing.Dict[str, typing.List[str]] = {
+CHOICES: dict[str, list[str]] = {
     "tts": [
         "eleven_v3",
         "eleven_multilingual_v2",
@@ -37,6 +35,7 @@ CHOICES: typing.Dict[str, typing.List[str]] = {
         "eleven_v3",
     ],
     "music": [
+        "music_v2",
         "music_v1",
     ],
     "sfx": [
@@ -60,13 +59,13 @@ CHOICES: typing.Dict[str, typing.List[str]] = {
 _LATEST_LABEL = "latest (recommended)"
 
 
-def selector_choices(feature: str) -> typing.List[str]:
+def selector_choices(feature: str) -> list[str]:
     """Return UI combobox items with the recommended label first."""
     ids = CHOICES.get(feature, [])
     return [_LATEST_LABEL, *ids]
 
 
-def resolve_model(feature: str, selected: typing.Optional[str]) -> str:
+def resolve_model(feature: str, selected: str | None) -> str:
     """Resolve a user selection to a concrete model ID.
 
     ``None`` or the recommended label both map to the latest ID.

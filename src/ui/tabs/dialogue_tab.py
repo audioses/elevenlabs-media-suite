@@ -15,9 +15,10 @@ import wx
 
 from api import dialogue as dialogue_api
 from api import voice_library as voice_lib_api
-from api.models import LATEST, selector_choices
+from api.models import selector_choices
 from config import naming, storage
 from ui.audio_player import play_file
+from ui.voice_picker import VoicePicker
 
 AUDIO_TAGS_HINT = (
     "Audio tags: [laughing] [sigh] [whisper] [shouting] [crying] "
@@ -26,44 +27,31 @@ AUDIO_TAGS_HINT = (
 
 
 class _DialogueLine(wx.Panel):
-    """One row: voice picker + text + remove button."""
+    """One row: reusable voice picker (with preview) + text + remove."""
 
     def __init__(
         self,
         parent: wx.Window,
-        voices: typing.Sequence[typing.Dict[str, typing.Any]],
-        on_remove: typing.Callable[["_DialogueLine"], None],
+        voices: typing.Sequence[dict[str, typing.Any]],
+        on_remove: typing.Callable[[_DialogueLine], None],
         *,
-        default_voice_id: typing.Optional[str] = None,
+        default_voice_id: str | None = None,
     ) -> None:
         super().__init__(parent)
-        self._voices = list(voices)
         self._on_remove = on_remove
 
         row = wx.BoxSizer(wx.HORIZONTAL)
 
-        row.Add(
-            wx.StaticText(self, label="Voice:"),
-            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
-            border=4,
-        )
-        self.voice_choice = wx.ComboBox(
+        self.voice_picker = VoicePicker(
             self,
-            choices=[v.get("name", "?") for v in self._voices] or ["(no voices)"],
-            style=wx.CB_READONLY,
-            size=(180, -1),
-            name="dialogueLineVoice",
+            label="Voice:",
+            name_prefix="dialogueLineVoice",
+            combo_size=(180, -1),
         )
-        if default_voice_id and self._voices:
-            for idx, v in enumerate(self._voices):
-                if v.get("voice_id") == default_voice_id:
-                    self.voice_choice.SetSelection(idx)
-                    break
-            else:
-                self.voice_choice.SetSelection(0)
-        elif self._voices:
-            self.voice_choice.SetSelection(0)
-        row.Add(self.voice_choice, flag=wx.RIGHT, border=6)
+        self.voice_picker.set_voices(voices)
+        if default_voice_id:
+            self.voice_picker.select_voice_id(default_voice_id)
+        row.Add(self.voice_picker, flag=wx.RIGHT, border=6)
 
         self.text_ctrl = wx.TextCtrl(
             self,
@@ -84,11 +72,8 @@ class _DialogueLine(wx.Panel):
         self._on_remove(self)
 
     # ------------------------------------------------------------------
-    def selected_voice_id(self) -> typing.Optional[str]:
-        idx = self.voice_choice.GetSelection()
-        if idx == wx.NOT_FOUND or idx >= len(self._voices):
-            return None
-        return self._voices[idx].get("voice_id")
+    def selected_voice_id(self) -> str | None:
+        return self.voice_picker.selected_voice_id()
 
     def text(self) -> str:
         return self.text_ctrl.GetValue().strip()
@@ -101,9 +86,9 @@ class DialoguePanel(wx.Panel):
         super().__init__(parent)
         self.client = client
         self.job_queue = job_queue
-        self.latest_audio_path: typing.Optional[str] = None
-        self.available_voices: typing.List[typing.Dict[str, typing.Any]] = []
-        self._lines: typing.List[_DialogueLine] = []
+        self.latest_audio_path: str | None = None
+        self.available_voices: list[dict[str, typing.Any]] = []
+        self._lines: list[_DialogueLine] = []
 
         self._build_ui()
         self._load_voices_async()
@@ -147,6 +132,77 @@ class DialoguePanel(wx.Panel):
         hint = wx.StaticText(self, label=AUDIO_TAGS_HINT, name="dialogueTagsHint")
         hint.SetForegroundColour(wx.Colour(100, 100, 100))
         root.Add(hint, flag=wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
+
+        # ---- Advanced options (collapsible) ----------------------------
+        self.advanced_pane = wx.CollapsiblePane(
+            self, label="Advanced options", style=wx.CP_DEFAULT_STYLE | wx.CP_NO_TLW_RESIZE
+        )
+        self.advanced_pane.Bind(
+            wx.EVT_COLLAPSIBLEPANE_CHANGED, lambda _e: (self.Layout(), self.Refresh())
+        )
+        adv_win = self.advanced_pane.GetPane()
+        adv_grid = wx.FlexGridSizer(rows=0, cols=4, hgap=8, vgap=6)
+        adv_grid.AddGrowableCol(1, 1)
+        adv_grid.AddGrowableCol(3, 1)
+
+        adv_grid.Add(
+            wx.StaticText(adv_win, label="Language code:"),
+            flag=wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.language_code_ctrl = wx.TextCtrl(adv_win, size=(70, -1), name="dialogueLanguageCode")
+        self.language_code_ctrl.SetHint("en, es, fr…")
+        adv_grid.Add(self.language_code_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(
+            wx.StaticText(adv_win, label="Seed:"),
+            flag=wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.seed_ctrl = wx.TextCtrl(adv_win, size=(110, -1), name="dialogueSeed")
+        self.seed_ctrl.SetHint("0–4294967295")
+        adv_grid.Add(self.seed_ctrl, flag=wx.EXPAND)
+
+        adv_grid.Add(
+            wx.StaticText(adv_win, label="Text normalization:"),
+            flag=wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.text_norm_choice = wx.ComboBox(
+            adv_win,
+            choices=["(default)", "auto", "on", "off"],
+            style=wx.CB_READONLY,
+            name="dialogueTextNorm",
+        )
+        self.text_norm_choice.SetSelection(0)
+        adv_grid.Add(self.text_norm_choice, flag=wx.EXPAND)
+
+        adv_grid.Add(
+            wx.StaticText(adv_win, label="Stability:"),
+            flag=wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.stability_choice = wx.ComboBox(
+            adv_win,
+            choices=["(default)", "creative", "natural", "robust"],
+            style=wx.CB_READONLY,
+            name="dialogueStability",
+        )
+        self.stability_choice.SetSelection(0)
+        self.stability_choice.SetToolTip("Eleven v3 emotional-range tuning")
+        adv_grid.Add(self.stability_choice, flag=wx.EXPAND)
+
+        adv_grid.Add(
+            wx.StaticText(adv_win, label="Pronunciation dicts:"),
+            flag=wx.ALIGN_CENTER_VERTICAL,
+        )
+        self.pron_dicts_ctrl = wx.TextCtrl(adv_win, name="dialoguePronDicts")
+        self.pron_dicts_ctrl.SetHint("dict_id:version_id, …")
+        adv_grid.Add(self.pron_dicts_ctrl, flag=wx.EXPAND)
+        # Fill remaining cells for alignment.
+        adv_grid.Add(wx.StaticText(adv_win, label=""))
+        adv_grid.Add(wx.StaticText(adv_win, label=""))
+
+        adv_sizer = wx.BoxSizer(wx.VERTICAL)
+        adv_sizer.Add(adv_grid, proportion=1, flag=wx.EXPAND | wx.ALL, border=4)
+        adv_win.SetSizer(adv_sizer)
+        root.Add(self.advanced_pane, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=8)
 
         # ---- Scrolled lines container -----------------------------------
         self.lines_scroll = wx.ScrolledWindow(self, style=wx.VSCROLL)
@@ -208,7 +264,7 @@ class DialoguePanel(wx.Panel):
 
         self.job_queue.submit(job_func, callback=on_complete)
 
-    def _on_voices_loaded(self, voices: typing.List[typing.Dict[str, typing.Any]]) -> None:
+    def _on_voices_loaded(self, voices: list[dict[str, typing.Any]]) -> None:
         self.available_voices = voices
         self.status_text.SetLabel(f"Loaded {len(voices)} voices")
         if not self._lines:
@@ -219,7 +275,7 @@ class DialoguePanel(wx.Panel):
     # ------------------------------------------------------------------
     # Line management
     # ------------------------------------------------------------------
-    def add_line(self, *, voice_id: typing.Optional[str] = None) -> None:
+    def add_line(self, *, voice_id: str | None = None) -> None:
         if not self.available_voices:
             wx.MessageBox(
                 "Voices are still loading. Please wait.",
@@ -262,8 +318,51 @@ class DialoguePanel(wx.Panel):
     # ------------------------------------------------------------------
     # Generation
     # ------------------------------------------------------------------
-    def _collect_entries(self) -> typing.List[typing.Dict[str, str]]:
-        entries: typing.List[typing.Dict[str, str]] = []
+    def _collect_advanced(self) -> dict[str, typing.Any]:
+        seed_raw = self.seed_ctrl.GetValue().strip()
+        try:
+            seed_val: int | None = int(seed_raw) if seed_raw else None
+        except ValueError:
+            seed_val = None
+
+        norm = self.text_norm_choice.GetValue()
+        norm_val = None if norm == "(default)" else norm
+
+        stability = self.stability_choice.GetValue()
+        settings_val: dict[str, typing.Any] | None = None
+        if stability and stability != "(default)":
+            settings_val = {"stability": stability}
+
+        pron_raw = self.pron_dicts_ctrl.GetValue().strip()
+        pron_val: list[dict[str, str]] | None = None
+        if pron_raw:
+            items: list[dict[str, str]] = []
+            for entry in pron_raw.split(","):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                if ":" in entry:
+                    dict_id, version_id = entry.split(":", 1)
+                    items.append(
+                        {
+                            "pronunciation_dictionary_id": dict_id.strip(),
+                            "version_id": version_id.strip(),
+                        }
+                    )
+                else:
+                    items.append({"pronunciation_dictionary_id": entry})
+            pron_val = items[:3] or None
+
+        return {
+            "language_code": self.language_code_ctrl.GetValue().strip() or None,
+            "seed": seed_val,
+            "apply_text_normalization": norm_val,
+            "settings": settings_val,
+            "pronunciation_dictionary_locators": pron_val,
+        }
+
+    def _collect_entries(self) -> list[dict[str, str]]:
+        entries: list[dict[str, str]] = []
         for line in self._lines:
             text = line.text()
             vid = line.selected_voice_id()
@@ -295,11 +394,14 @@ class DialoguePanel(wx.Panel):
         output_format = self.format_choice.GetValue() or "mp3_44100_128"
         summary_prompt = " ".join(e["text"] for e in entries)
 
+        advanced = self._collect_advanced()
+
         meta = {
             "kind": "dialogue",
             "model": model,
             "output_format": output_format,
             "lines": entries,
+            "advanced": {k: v for k, v in advanced.items() if v is not None},
         }
 
         suffix = ".wav" if output_format.startswith(("pcm", "wav")) else ".mp3"
@@ -318,6 +420,7 @@ class DialoguePanel(wx.Panel):
                 model=model,
                 output_format=output_format,
                 api_key=api_key,
+                **{k: v for k, v in advanced.items() if v is not None},
             )
             with open(audio_path, "wb") as fh:
                 fh.write(audio_bytes)
@@ -337,7 +440,7 @@ class DialoguePanel(wx.Panel):
         wx.MessageBox(f"Dialogue generation failed: {message}", "Error", wx.OK | wx.ICON_ERROR)
         self.generate_btn.Enable()
 
-    def _on_job_success(self, path: typing.Optional[str]) -> None:
+    def _on_job_success(self, path: str | None) -> None:
         self.latest_audio_path = path
         self.status_text.SetLabel(f"Saved: {os.path.basename(path or '')}")
         self.generate_btn.Enable()

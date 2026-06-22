@@ -25,11 +25,12 @@ def isolate_voice(client, audio_file_path: str) -> typing.Tuple[bytes, str]:
     try:
         # Open the file in binary mode
         with open(audio_file_path, "rb") as audio_file:
-            # Perform voice isolation
-            # The SDK method returns an iterator of bytes (streaming response)
-            audio_stream = sdk.audio_isolation.audio_isolation(
-                audio=audio_file
-            )
+            # Perform voice isolation. SDK 2.x renamed the method
+            # audio_isolation -> convert.
+            convert = getattr(sdk.audio_isolation, "convert", None)
+            if convert is None:
+                convert = sdk.audio_isolation.audio_isolation
+            audio_stream = convert(audio=audio_file)
             
             # Consume the generator to get full bytes
             audio_bytes = b"".join(audio_stream)

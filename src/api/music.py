@@ -27,7 +27,7 @@ from .sdk_client import SDKWrapper
 log = logging.getLogger("elevensdk.api.music")
 
 
-def _plan_to_dict(plan: typing.Any) -> typing.Dict[str, typing.Any]:
+def _plan_to_dict(plan: typing.Any) -> dict[str, typing.Any]:
     if plan is None:
         return {}
     if hasattr(plan, "model_dump"):
@@ -39,32 +39,90 @@ def _plan_to_dict(plan: typing.Any) -> typing.Dict[str, typing.Any]:
     return {"raw": str(plan)}
 
 
-def _dict_to_plan(data: typing.Mapping[str, typing.Any]) -> typing.Any:
-    """Convert a plain dict to a :class:`MusicPrompt` if the SDK provides
-    the type; otherwise return the dict unchanged."""
-    if MusicPrompt is None:
-        return data
+def _normalize_section(sec: typing.Any) -> typing.Any:
+    """Coerce a section dict into the shape ``SongSection`` requires.
+
+    The UI editor and older on-disk plans use loose keys (``name``,
+    ``styles``, ``duration``) and store ``lines`` as a single string. The
+    SDK's ``SongSection`` requires ``section_name``, ``positive_local_styles``,
+    ``negative_local_styles`` (both ``List[str]``), an ``int`` ``duration_ms``
+    and a ``List[str]`` ``lines`` — so a plan built in the UI used to fail
+    validation silently and break compose. Normalising here fixes that.
+    """
+    if not isinstance(sec, dict):
+        return sec
+    out = dict(sec)
+
+    out["section_name"] = str(out.get("section_name") or out.get("name") or "section")
+    out.pop("name", None)
+
+    def _as_str_list(value: typing.Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, (list, tuple)):
+            return [str(v) for v in value]
+        return [str(value)]
+
+    out["positive_local_styles"] = _as_str_list(
+        out.get("positive_local_styles") or out.get("styles")
+    )
+    out.pop("styles", None)
+    out["negative_local_styles"] = _as_str_list(out.get("negative_local_styles"))
+
     try:
-        return MusicPrompt.model_validate(data)
-    except Exception:
+        out["duration_ms"] = int(out.get("duration_ms") or out.get("duration") or 0)
+    except (TypeError, ValueError):
+        out["duration_ms"] = 0
+    out.pop("duration", None)
+
+    lines = out.get("lines")
+    if lines is None:
+        lines = out.get("lyrics")
+    if isinstance(lines, str):
+        lines = lines.splitlines()
+    out["lines"] = _as_str_list(lines)
+    out.pop("lyrics", None)
+    return out
+
+
+def _normalize_plan(data: typing.Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    if not isinstance(data, dict):
         return data
+    out = dict(data)
+    out.setdefault("positive_global_styles", [])
+    out.setdefault("negative_global_styles", [])
+    out["sections"] = [_normalize_section(s) for s in (out.get("sections") or [])]
+    return out
+
+
+def _dict_to_plan(data: typing.Mapping[str, typing.Any]) -> typing.Any:
+    """Convert a plain dict to a validated :class:`MusicPrompt` if the SDK
+    provides the type; otherwise return a normalized dict."""
+    normalized = _normalize_plan(data)
+    if MusicPrompt is None:
+        return normalized
+    try:
+        return MusicPrompt.model_validate(normalized)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Composition plan failed validation, sending as-is: %s", exc)
+        return normalized
 
 
 def create_composition_plan(
     prompt: str,
     duration_seconds: float = 10.0,
     *,
-    source_composition_plan: typing.Optional[typing.Mapping[str, typing.Any]] = None,
-    model: typing.Optional[str] = None,
-    api_key: typing.Optional[str] = None,
-) -> typing.Dict[str, typing.Any]:
+    source_composition_plan: typing.Mapping[str, typing.Any] | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+) -> dict[str, typing.Any]:
     """Create a composition plan from a prompt, optionally remixing an
     existing plan."""
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
     resolved_model = resolve_model("music", model) or LATEST["music"]
     ms = int(duration_seconds * 1000)
 
-    kwargs: typing.Dict[str, typing.Any] = {
+    kwargs: dict[str, typing.Any] = {
         "prompt": prompt,
         "music_length_ms": ms,
         "model_id": resolved_model,
@@ -83,17 +141,35 @@ def create_composition_plan(
 
 
 def generate_music(
-    prompt: typing.Optional[str] = None,
-    composition_plan: typing.Optional[typing.Mapping[str, typing.Any]] = None,
+    prompt: str | None = None,
+    composition_plan: typing.Mapping[str, typing.Any] | None = None,
     duration_seconds: float = 10.0,
     *,
     force_instrumental: bool = False,
     respect_sections_durations: bool = True,
-    model: typing.Optional[str] = None,
+    model: str | None = None,
     output_format: str = "mp3_44100_128",
-    api_key: typing.Optional[str] = None,
+    api_key: str | None = None,
+    store_for_inpainting: bool | None = None,
+    sign_with_c2pa: bool | None = None,
+    seed: int | None = None,
 ) -> bytes:
-    """Generate music from a prompt OR a composition plan."""
+    """Generate music from a prompt OR a composition plan.
+
+    Args:
+        prompt: Simple text prompt (mutually exclusive with ``composition_plan``).
+        composition_plan: Structured plan produced by
+            ``create_composition_plan``.
+        duration_seconds: Track length (3-600s), ignored when a composition
+            plan is supplied and ``respect_sections_durations`` is ``True``.
+        force_instrumental: Guarantee the song has no vocals. Prompt mode only.
+        respect_sections_durations: Enforce per-section durations from the
+            composition plan exactly. Composition-plan mode only.
+        store_for_inpainting: Persist the generation for later inpainting
+            (enterprise only).
+        sign_with_c2pa: Sign MP3 output with C2PA provenance metadata.
+        seed: Integer for best-effort deterministic generation.
+    """
     if not (prompt or composition_plan):
         raise ValueError("Either prompt or composition_plan must be provided")
 
@@ -101,7 +177,7 @@ def generate_music(
     resolved_model = resolve_model("music", model) or LATEST["music"]
     ms = int(duration_seconds * 1000)
 
-    kwargs: typing.Dict[str, typing.Any] = {
+    kwargs: dict[str, typing.Any] = {
         "music_length_ms": ms,
         "model_id": resolved_model,
         "output_format": output_format,
@@ -112,6 +188,14 @@ def generate_music(
         kwargs["composition_plan"] = _dict_to_plan(composition_plan)
     elif prompt:
         kwargs["prompt"] = prompt
+    if seed is not None:
+        kwargs["seed"] = int(seed)
+    if store_for_inpainting is not None:
+        kwargs["store_for_inpainting"] = bool(store_for_inpainting)
+    if sign_with_c2pa is not None:
+        # Python SDK exposes this as ``sign_with_c_2_pa`` (snake_case
+        # of the OpenAPI field ``signWithC2pa``).
+        kwargs["sign_with_c_2_pa"] = bool(sign_with_c2pa)
 
     try:
         audio_generator = sdk.music.compose(**kwargs)
@@ -137,7 +221,7 @@ def save_plan(path: str, plan: typing.Mapping[str, typing.Any]) -> None:
 _PLAN_MAX_BYTES = 1_000_000
 
 
-def load_plan(path: str) -> typing.Dict[str, typing.Any]:
+def load_plan(path: str) -> dict[str, typing.Any]:
     """Load a composition plan from disk with light validation.
 
     Raises ``ValueError`` on oversized files, unreadable JSON, or a
@@ -148,7 +232,7 @@ def load_plan(path: str) -> typing.Dict[str, typing.Any]:
     size = os.path.getsize(path)
     if size > _PLAN_MAX_BYTES:
         raise ValueError(f"Plan file too large ({size} bytes; max {_PLAN_MAX_BYTES})")
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict):
         raise ValueError("Plan file must contain a JSON object at the top level")
@@ -158,8 +242,8 @@ def load_plan(path: str) -> typing.Dict[str, typing.Any]:
 def separate_stems(
     audio_path: str,
     *,
-    api_key: typing.Optional[str] = None,
-) -> typing.Dict[str, bytes]:
+    api_key: str | None = None,
+) -> dict[str, bytes]:
     """Split a music file into stems (if the SDK/account supports it)."""
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
     fn = getattr(sdk.music, "separate_stems", None)

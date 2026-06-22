@@ -12,12 +12,20 @@ from .sdk_client import SDKWrapper
 log = logging.getLogger("elevensdk.api.pronunciation")
 
 
+def _pd(sdk: typing.Any) -> typing.Any:
+    """Resolve the pronunciation-dictionaries sub-client.
+
+    SDK 2.x renamed ``pronunciation_dictionary`` -> ``pronunciation_dictionaries``.
+    """
+    return getattr(sdk, "pronunciation_dictionaries", None) or sdk.pronunciation_dictionary
+
+
 def list_dictionaries(client: typing.Any) -> typing.List[typing.Dict[str, typing.Any]]:
     """Return the pronunciation dictionaries owned by the account."""
     api_key = getattr(client, "api_key", None)
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
     try:
-        result = sdk.pronunciation_dictionary.get_all()
+        result = SDKWrapper.call_first(_pd(sdk), ("list", "get_all"))
         items = getattr(result, "pronunciation_dictionaries", result)
         out: typing.List[typing.Dict[str, typing.Any]] = []
         for item in items or []:
@@ -56,7 +64,9 @@ def create_from_rules(
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
 
     try:
-        created = sdk.pronunciation_dictionary.add_from_rules(
+        created = SDKWrapper.call_first(
+            _pd(sdk),
+            ("create_from_rules", "add_from_rules"),
             name=name,
             rules=rules,
             description=description,
@@ -88,7 +98,9 @@ def create_from_file(
 
     try:
         with open(file_path, "rb") as fh:
-            created = sdk.pronunciation_dictionary.add_from_file(
+            created = SDKWrapper.call_first(
+                _pd(sdk),
+                ("create_from_file", "add_from_file"),
                 name=name,
                 file=fh,
                 description=description,

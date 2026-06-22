@@ -31,26 +31,31 @@ def mock_client():
     return client
 
 def test_isolate_voice(mock_client, mock_sdk_wrapper):
-    # Setup
+    # Setup — SDK 2.x renamed audio_isolation.audio_isolation -> convert.
     mock_audio_stream = iter([b"chunk1", b"chunk2"])
-    mock_sdk_wrapper.audio_isolation.audio_isolation.return_value = mock_audio_stream
-    
+    mock_sdk_wrapper.audio_isolation.convert.return_value = mock_audio_stream
+
     with patch("builtins.open", new_callable=MagicMock) as mock_open:
         mock_open.return_value.__enter__.return_value = io.BytesIO(b"data")
         with patch("os.path.exists", return_value=True):
             # Execute
             audio_bytes, content_type = voice_isolation.isolate_voice(mock_client, "dummy.mp3")
-            
+
             # Verify
             assert audio_bytes == b"chunk1chunk2"
             assert content_type == "audio/mpeg"
-            mock_sdk_wrapper.audio_isolation.audio_isolation.assert_called_once()
+            mock_sdk_wrapper.audio_isolation.convert.assert_called_once()
 
 def test_design_voice(mock_client, mock_sdk_wrapper):
-    # Setup - the new wrapper prefers text_to_voice then falls back to
-    # voice_generation. We configure BOTH so either attribute path works.
-    mock_audio_stream = iter([b"voice", b"data"])
-    mock_sdk_wrapper.text_to_voice.design.return_value = mock_audio_stream
+    # Setup - SDK 2.x text_to_voice.design returns a
+    # VoiceDesignPreviewResponse with previews[i].audio_base_64 (base64).
+    import base64
+    from types import SimpleNamespace
+
+    b64 = base64.b64encode(b"voicedata").decode()
+    preview = SimpleNamespace(audio_base_64=b64, media_type="audio/mpeg")
+    response = SimpleNamespace(previews=[preview], text="Hello")
+    mock_sdk_wrapper.text_to_voice.design.return_value = response
 
     # Execute
     audio_bytes, content_type = voice_design.design_voice(
@@ -84,26 +89,26 @@ def test_dub_video(mock_client, mock_sdk_wrapper):
             mock_sdk_wrapper.dubbing.dub_a_video_or_an_audio_file.assert_called_once()
 
 def test_get_dubbing_status(mock_client, mock_sdk_wrapper):
-    # Setup
+    # Setup — SDK 2.x renamed get_dubbing_project_metadata -> get.
     mock_metadata = MagicMock()
     mock_metadata.status = "dubbed"
-    mock_sdk_wrapper.dubbing.get_dubbing_project_metadata.return_value = mock_metadata
-    
+    mock_sdk_wrapper.dubbing.get.return_value = mock_metadata
+
     # Execute
     status = dubbing.get_dubbing_status(mock_client, "dub_123")
-    
+
     # Verify
     assert status == "dubbed"
-    mock_sdk_wrapper.dubbing.get_dubbing_project_metadata.assert_called_with(dubbing_id="dub_123")
+    mock_sdk_wrapper.dubbing.get.assert_called_with(dubbing_id="dub_123")
 
 def test_get_dubbed_file(mock_client, mock_sdk_wrapper):
-    # Setup
+    # Setup — SDK 2.x moved get_dubbed_file -> dubbing.audio.get.
     mock_file_iter = iter([b"file", b"content"])
-    mock_sdk_wrapper.dubbing.get_dubbed_file.return_value = mock_file_iter
-    
+    mock_sdk_wrapper.dubbing.audio.get.return_value = mock_file_iter
+
     # Execute
     file_bytes, content_type = dubbing.get_dubbed_file(mock_client, "dub_123", "es")
-    
+
     # Verify
     assert file_bytes == b"filecontent"
-    mock_sdk_wrapper.dubbing.get_dubbed_file.assert_called_with(dubbing_id="dub_123", language_code="es")
+    mock_sdk_wrapper.dubbing.audio.get.assert_called_with("dub_123", "es")

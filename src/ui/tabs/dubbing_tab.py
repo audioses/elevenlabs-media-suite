@@ -9,8 +9,6 @@ import wx
 
 from api import dubbing
 from config import logger as app_logger
-from config import storage
-
 
 LANGUAGES = [
     ("en", "English"),
@@ -37,7 +35,7 @@ class DubbingPanel(wx.Panel):
         self.client = client
         self.job_queue = job_queue
         self.log = app_logger.get_logger("ui.dubbing")
-        self.dubbing_id: typing.Optional[str] = None
+        self.dubbing_id: str | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -95,6 +93,110 @@ class DubbingPanel(wx.Panel):
         lang_row.Add(self.source_lang)
         vbox.Add(lang_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
 
+        # URL alternative
+        url_row = wx.BoxSizer(wx.HORIZONTAL)
+        url_row.Add(
+            wx.StaticText(self, label="…or U&RL:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=6,
+        )
+        self.source_url_ctrl = wx.TextCtrl(self, name="dubbingSourceUrl")
+        self.source_url_ctrl.SetHint("https://… (used when file picker is empty)")
+        url_row.Add(self.source_url_ctrl, proportion=1, flag=wx.EXPAND)
+        vbox.Add(url_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        # Project name + speakers + mode row
+        meta_row = wx.BoxSizer(wx.HORIZONTAL)
+        meta_row.Add(
+            wx.StaticText(self, label="&Name:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=6,
+        )
+        self.name_ctrl = wx.TextCtrl(self, name="dubbingName")
+        self.name_ctrl.SetHint("optional project name")
+        meta_row.Add(self.name_ctrl, proportion=1, flag=wx.EXPAND | wx.RIGHT, border=12)
+
+        meta_row.Add(
+            wx.StaticText(self, label="Speakers:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.num_speakers_ctrl = wx.SpinCtrl(
+            self, value="0", min=0, max=32, size=(60, -1), name="dubbingNumSpeakers"
+        )
+        self.num_speakers_ctrl.SetToolTip("0 = auto-detect, max 32")
+        meta_row.Add(self.num_speakers_ctrl, flag=wx.RIGHT, border=12)
+
+        meta_row.Add(
+            wx.StaticText(self, label="Mode:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.mode_choice = wx.ComboBox(
+            self,
+            choices=["(default)", "automatic", "manual"],
+            style=wx.CB_READONLY,
+            name="dubbingMode",
+        )
+        self.mode_choice.SetSelection(0)
+        meta_row.Add(self.mode_choice)
+        vbox.Add(meta_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        # Time range row
+        time_row = wx.BoxSizer(wx.HORIZONTAL)
+        time_row.Add(
+            wx.StaticText(self, label="Start (ms):"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.start_time_ctrl = wx.TextCtrl(self, size=(90, -1), name="dubbingStartTime")
+        self.start_time_ctrl.SetHint("optional")
+        time_row.Add(self.start_time_ctrl, flag=wx.RIGHT, border=12)
+        time_row.Add(
+            wx.StaticText(self, label="End (ms):"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.end_time_ctrl = wx.TextCtrl(self, size=(90, -1), name="dubbingEndTime")
+        self.end_time_ctrl.SetHint("optional")
+        time_row.Add(self.end_time_ctrl, flag=wx.RIGHT, border=12)
+        time_row.Add(
+            wx.StaticText(self, label="Target accent:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.target_accent_ctrl = wx.TextCtrl(self, name="dubbingTargetAccent")
+        self.target_accent_ctrl.SetHint("experimental")
+        time_row.Add(self.target_accent_ctrl, proportion=1, flag=wx.EXPAND)
+        vbox.Add(time_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
+        # Toggles row
+        toggle_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.watermark_chk = wx.CheckBox(self, label="&Watermark", name="dubbingWatermark")
+        toggle_row.Add(self.watermark_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=12)
+
+        self.highest_res_chk = wx.CheckBox(self, label="&Highest resolution", name="dubbingHighestRes")
+        toggle_row.Add(self.highest_res_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=12)
+
+        self.drop_bg_chk = wx.CheckBox(self, label="Drop &background audio", name="dubbingDropBg")
+        toggle_row.Add(self.drop_bg_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=12)
+
+        self.profanity_chk = wx.CheckBox(self, label="&Profanity filter", name="dubbingProfanity")
+        toggle_row.Add(self.profanity_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=12)
+
+        self.disable_clone_chk = wx.CheckBox(
+            self, label="Disable &voice cloning", name="dubbingDisableClone"
+        )
+        self.disable_clone_chk.SetToolTip("Use library voices instead of cloning the source")
+        toggle_row.Add(self.disable_clone_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=12)
+
+        self.studio_chk = wx.CheckBox(
+            self, label="&Dubbing Studio", name="dubbingStudio"
+        )
+        self.studio_chk.SetToolTip("Create the project for editing in Dubbing Studio")
+        toggle_row.Add(self.studio_chk, flag=wx.ALIGN_CENTER_VERTICAL)
+        vbox.Add(toggle_row, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=10)
+
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
         self.start_btn = wx.Button(self, label="&Start Dubbing", name="dubbingStartButton")
         self.start_btn.Bind(wx.EVT_BUTTON, self.on_start)
@@ -117,7 +219,7 @@ class DubbingPanel(wx.Panel):
         self.SetSizer(vbox)
 
     @staticmethod
-    def _code_from_label(label: str) -> typing.Optional[str]:
+    def _code_from_label(label: str) -> str | None:
         if not label or label == "auto":
             return None
         if "(" in label and label.endswith(")"):
@@ -128,9 +230,17 @@ class DubbingPanel(wx.Panel):
         wx.CallAfter(self.status_text.SetLabel, msg)
 
     def on_start(self, event: wx.Event) -> None:
-        path = self.file_picker.GetPath()
-        if not path or not os.path.exists(path):
-            wx.MessageBox("Please select a valid file.", "Validation", wx.OK | wx.ICON_WARNING)
+        path = self.file_picker.GetPath() or None
+        source_url = self.source_url_ctrl.GetValue().strip() or None
+        if not path and not source_url:
+            wx.MessageBox(
+                "Please select a file or enter a source URL.",
+                "Validation",
+                wx.OK | wx.ICON_WARNING,
+            )
+            return
+        if path and not os.path.exists(path):
+            wx.MessageBox("File not found.", "Validation", wx.OK | wx.ICON_WARNING)
             return
 
         target = self._code_from_label(self.target_lang.GetValue())
@@ -140,13 +250,58 @@ class DubbingPanel(wx.Panel):
             wx.MessageBox("Please select a target language.", "Validation", wx.OK | wx.ICON_WARNING)
             return
 
+        name = self.name_ctrl.GetValue().strip() or None
+        num_speakers_raw = self.num_speakers_ctrl.GetValue()
+        num_speakers: int | None = num_speakers_raw if num_speakers_raw else None
+        mode_raw = self.mode_choice.GetValue()
+        mode: str | None = None if mode_raw == "(default)" else mode_raw
+
+        def _int(raw: str) -> int | None:
+            raw = raw.strip()
+            if not raw:
+                return None
+            try:
+                return int(raw)
+            except ValueError:
+                return None
+
+        start_time = _int(self.start_time_ctrl.GetValue())
+        end_time = _int(self.end_time_ctrl.GetValue())
+        target_accent = self.target_accent_ctrl.GetValue().strip() or None
+
+        watermark = self.watermark_chk.GetValue() or None
+        highest_resolution = self.highest_res_chk.GetValue() or None
+        drop_background_audio = self.drop_bg_chk.GetValue() or None
+        use_profanity_filter = self.profanity_chk.GetValue() or None
+        disable_voice_cloning = self.disable_clone_chk.GetValue() or None
+        dubbing_studio = self.studio_chk.GetValue() or None
+
+        label = os.path.basename(path) if path else source_url or "URL"
         self.start_btn.Disable()
-        self._set_status(f"Starting dub {os.path.basename(path)} -> {target}")
-        self.log.info("Dubbing started: %s -> %s", path, target)
+        self._set_status(f"Starting dub {label} -> {target}")
+        self.log.info("Dubbing started: %s -> %s", label, target)
 
         def job() -> typing.Any:
             try:
-                dub_id = dubbing.dub_video(self.client, path, target, source)
+                dub_id = dubbing.dub_video(
+                    self.client,
+                    file_path=path,
+                    target_lang=target,
+                    source_lang=source,
+                    name=name,
+                    source_url=source_url,
+                    num_speakers=num_speakers,
+                    watermark=watermark,
+                    start_time=start_time,
+                    end_time=end_time,
+                    highest_resolution=highest_resolution,
+                    drop_background_audio=drop_background_audio,
+                    use_profanity_filter=use_profanity_filter,
+                    dubbing_studio=dubbing_studio,
+                    disable_voice_cloning=disable_voice_cloning,
+                    mode=mode,
+                    target_accent=target_accent,
+                )
                 return {"id": dub_id}
             except Exception as exc:  # noqa: BLE001
                 return {"error": str(exc)}
@@ -160,7 +315,7 @@ class DubbingPanel(wx.Panel):
 
         self.job_queue.submit(job, callback=done)
 
-    def _on_start_success(self, dub_id: typing.Optional[str]) -> None:
+    def _on_start_success(self, dub_id: str | None) -> None:
         self.dubbing_id = dub_id
         self._set_status(f"Dubbing queued. ID: {dub_id}")
         self.start_btn.Enable()
@@ -229,7 +384,7 @@ class DubbingPanel(wx.Panel):
 
         self.job_queue.submit(job, callback=done)
 
-    def _on_download_done(self, path: typing.Optional[str]) -> None:
+    def _on_download_done(self, path: str | None) -> None:
         self._set_status(f"Saved to {path}")
         self.download_btn.Enable()
 

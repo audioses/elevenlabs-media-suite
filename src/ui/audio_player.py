@@ -1,28 +1,32 @@
-"""Robust, non-blocking audio playback helpers.
+"""Simple, crash-resistant audio playback.
 
-Design goals (release-grade):
-- NEVER block the UI thread. Every public call returns quickly.
-- NEVER crash the app: all backends are wrapped in try/except; errors are
-  logged and raised only if *every* fallback fails.
-- Handle non-ASCII paths (e.g. ``C:\\Users\\ömer\\...``) on Windows.
-- Support wav, mp3, ogg, flac, m4a.
+This module deliberately avoids ``simpleaudio`` and ``pydub``/``ffmpeg``.
+Those stacks can segfault the host process on Windows when streams are
+started in quick succession, and a segfault leaves no Python traceback —
+the UI just disappears. That is what this module is here to prevent.
 
 Backends, in order of preference:
-    1. ``winsound`` on Windows for ``.wav`` (built-in, rock solid).
-    2. ``simpleaudio`` (+ ``pydub`` decoding) for precise control.
-    3. OS default player via ``os.startfile`` / ``open`` / ``xdg-open``.
 
-Public API:
-    play_file(path)            -- start playback (non-blocking, threaded)
-    play_sfx(path)              -- alias of play_file, kept for compatibility
-    play_music(path, loop)     -- start looping background music
-    stop_music()                -- stop looping background music
-    stop_all()                  -- stop music and any active one-shot play
-    AudioPlayer.play_file/bytes -- class-style helpers for newer tabs
+1. **Windows MCI** via ``winmm.dll`` / ``mciSendStringW`` (Windows only).
+   MCI is part of Windows, handles ``mp3``, ``wav``, ``wma`` and ``mid``
+   natively, and is strictly single-stream per alias — we only ever keep
+   one alias alive so there is nothing to stack up or leak.
+2. **winsound** for ``.wav`` files on Windows (also built in).
+3. **OS default player** via ``os.startfile`` / ``open`` / ``xdg-open``.
+
+Public API (kept stable so existing callers do not need to change):
+
+    play_file(path)            -- start playback (non-blocking)
+    play_sfx(path)             -- alias of ``play_file``
+    play_music(path, loop)     -- start looping playback
+    stop_music()               -- stop looping playback
+    stop_all()                 -- stop everything
+    AudioPlayer.play_file/bytes
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import subprocess
@@ -33,16 +37,10 @@ import typing
 
 log = logging.getLogger("elevensdk.audio")
 
-try:
-    import simpleaudio as sa  # type: ignore
-except Exception:  # pragma: no cover - optional dep
-    sa = None
 
-try:
-    from pydub import AudioSegment  # type: ignore
-except Exception:  # pragma: no cover - optional dep
-    AudioSegment = None
-
+# ---------------------------------------------------------------------------
+# winsound (Windows built-in, WAV only)
+# ---------------------------------------------------------------------------
 if sys.platform.startswith("win"):
     try:
         import winsound  # type: ignore
@@ -52,70 +50,119 @@ else:
     winsound = None
 
 
-_AUDIO_LOCK = threading.Lock()
-_ACTIVE_PLAY_OBJECTS: typing.List[typing.Any] = []
-
-_music_state: typing.Dict[str, typing.Any] = {
-    "thread": None,
-    "stop_event": None,
-    "current_path": None,
-}
-
-
 # ---------------------------------------------------------------------------
-# Decoding helpers
+# MCI backend (Windows, supports mp3/wav/wma via winmm.dll)
 # ---------------------------------------------------------------------------
+class _MCIBackend:
+    """Tiny wrapper around ``mciSendStringW``.
 
-def _decode_to_wave_object(path: str):
-    """Best-effort decode to a ``simpleaudio.WaveObject``.
-
-    Returns ``None`` if decoding is not possible.
+    Guarantees a single active alias at a time. Thread-safe: every public
+    method takes ``_lock`` before touching ``_alias``.
     """
-    if sa is None:
-        return None
 
-    # Raw WAV handled natively by simpleaudio.
-    if path.lower().endswith(".wav"):
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._alias: typing.Optional[str] = None
+        self._counter = 0
+        self._mci = None
+        if sys.platform.startswith("win"):
+            try:
+                self._mci = ctypes.windll.winmm.mciSendStringW  # type: ignore[attr-defined]
+                self._mci.argtypes = [
+                    ctypes.c_wchar_p,
+                    ctypes.c_wchar_p,
+                    ctypes.c_uint,
+                    ctypes.c_void_p,
+                ]
+                self._mci.restype = ctypes.c_uint
+            except Exception as exc:  # pragma: no cover - Windows only
+                log.debug("MCI unavailable: %s", exc)
+                self._mci = None
+
+    @property
+    def available(self) -> bool:
+        return self._mci is not None
+
+    # -- private helpers -------------------------------------------------
+    def _send(self, command: str) -> int:
+        if self._mci is None:
+            return 1
+        buf = ctypes.create_unicode_buffer(256)
         try:
-            return sa.WaveObject.from_wave_file(path)
+            return int(self._mci(command, buf, 255, None))
         except Exception as exc:  # noqa: BLE001
-            log.debug("simpleaudio WAV read failed for %s: %s", path, exc)
+            log.debug("mciSendStringW raised: %s", exc)
+            return 1
 
-    # Everything else needs pydub (which needs ffmpeg for mp3/ogg/m4a).
-    if AudioSegment is None:
-        return None
+    def _close_current_locked(self) -> None:
+        if self._alias is None:
+            return
+        alias = self._alias
+        self._alias = None
+        # "stop" before "close" - if a stream is still playing, close
+        # without stop can hang.
+        self._send(f"stop {alias}")
+        self._send(f"close {alias}")
 
-    try:
-        seg = AudioSegment.from_file(path)
-    except Exception as exc:  # noqa: BLE001
-        log.debug("pydub decode failed for %s: %s", path, exc)
-        return None
+    # -- public API ------------------------------------------------------
+    def stop(self) -> None:
+        with self._lock:
+            self._close_current_locked()
 
-    # simpleaudio supports 1 and 2 bytes_per_sample; coerce 24-bit to 16-bit.
-    if seg.sample_width not in (1, 2):
-        try:
-            seg = seg.set_sample_width(2)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("sample_width coerce failed: %s", exc)
-            return None
+    def play(self, path: str, *, repeat: bool = False) -> bool:
+        """Open and play ``path``. Returns True on success."""
+        if not self.available:
+            return False
+        with self._lock:
+            # Always tear down the previous alias first.
+            self._close_current_locked()
 
-    try:
-        return sa.WaveObject(
-            seg.raw_data,
-            num_channels=seg.channels,
-            bytes_per_sample=seg.sample_width,
-            sample_rate=seg.frame_rate,
-        )
-    except Exception as exc:  # noqa: BLE001
-        log.debug("WaveObject construction failed: %s", exc)
-        return None
+            self._counter += 1
+            alias = f"omcplay{self._counter}"
+
+            # MCI paths must be quoted, and certain characters (spaces,
+            # non-ASCII) are fine with mciSendStringW. Use a type hint
+            # for mp3/wav so MCI picks the right driver even if the
+            # extension is unusual.
+            ext = os.path.splitext(path)[1].lower()
+            type_hint = ""
+            if ext in (".mp3", ".wma"):
+                type_hint = " type mpegvideo"
+            elif ext == ".wav":
+                type_hint = " type waveaudio"
+
+            rc = self._send(f'open "{path}"{type_hint} alias {alias}')
+            if rc != 0:
+                # Retry without the type hint in case the driver name
+                # does not match the actual file.
+                rc = self._send(f'open "{path}" alias {alias}')
+            if rc != 0:
+                log.debug("MCI open failed (%s) for %s", rc, path)
+                return False
+
+            play_cmd = f"play {alias}"
+            if repeat:
+                play_cmd += " repeat"
+            rc = self._send(play_cmd)
+            if rc != 0:
+                log.debug("MCI play failed (%s) for %s", rc, path)
+                self._send(f"close {alias}")
+                return False
+
+            self._alias = alias
+            return True
 
 
+_mci = _MCIBackend()
+
+
+# ---------------------------------------------------------------------------
+# Fallback: OS default player
+# ---------------------------------------------------------------------------
 def _os_open(path: str) -> bool:
     """Open ``path`` with the OS default player. Non-blocking."""
     try:
         if sys.platform.startswith("win"):
-            # os.startfile handles Unicode paths natively on Windows.
             os.startfile(path)  # type: ignore[attr-defined]
             return True
         if sys.platform == "darwin":
@@ -136,8 +183,7 @@ def _os_open(path: str) -> bool:
         return False
 
 
-def _play_winsound_wav(path: str) -> bool:
-    """Play a WAV file via ``winsound`` (Windows built-in, no deps)."""
+def _winsound_play_wav(path: str) -> bool:
     if winsound is None:
         return False
     if not path.lower().endswith(".wav"):
@@ -153,155 +199,109 @@ def _play_winsound_wav(path: str) -> bool:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+_PLAY_LOCK = threading.Lock()
+
 
 def play_file(path: str) -> None:
-    """Play an audio file without blocking the caller.
+    """Play an audio file without blocking.
 
-    Spawns a daemon thread that tries ``simpleaudio``, then ``winsound``
-    (Windows wav), then the OS default player. Exceptions inside the
-    worker are logged only - they can never crash the UI.
+    Any previously active one-shot playback is stopped first. This is
+    strictly single-stream: calling :func:`play_file` twice in a row
+    replaces the first clip with the second, it does not mix them.
     """
     if not path:
         raise ValueError("path is required")
     if not os.path.exists(path):
         raise FileNotFoundError(path)
 
-    def _worker() -> None:
+    with _PLAY_LOCK:
+        # Try MCI first (Windows mp3/wav, zero third-party deps).
         try:
-            wave_obj = _decode_to_wave_object(path)
-            if wave_obj is not None:
-                try:
-                    play_obj = wave_obj.play()
-                    with _AUDIO_LOCK:
-                        _ACTIVE_PLAY_OBJECTS.append(play_obj)
-                    try:
-                        play_obj.wait_done()
-                    finally:
-                        with _AUDIO_LOCK:
-                            if play_obj in _ACTIVE_PLAY_OBJECTS:
-                                _ACTIVE_PLAY_OBJECTS.remove(play_obj)
-                    return
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("simpleaudio playback error: %s", exc)
-
-            if _play_winsound_wav(path):
+            if _mci.play(path):
                 return
-
-            if not _os_open(path):
-                log.error("All playback backends failed for %s", path)
         except Exception as exc:  # noqa: BLE001
-            log.exception("Unexpected playback error: %s", exc)
+            log.debug("MCI backend raised: %s", exc)
 
-    threading.Thread(target=_worker, daemon=True, name="audio-play").start()
+        # Try winsound for wav on Windows.
+        try:
+            if _winsound_play_wav(path):
+                return
+        except Exception as exc:  # noqa: BLE001
+            log.debug("winsound backend raised: %s", exc)
+
+        # Last resort: the OS default player.
+        if not _os_open(path):
+            log.error("All playback backends failed for %s", path)
 
 
-# Backwards-compatible alias. ``play_sfx`` used to be a separate short-sound
-# path. Today ``play_file`` is already non-blocking, so they share code.
+# Backwards-compatible alias.
 play_sfx = play_file
 
 
-def _music_worker(
-    path: str,
-    loop: bool,
-    stop_event: threading.Event,
-) -> None:
-    try:
-        wave_obj = _decode_to_wave_object(path)
-        if wave_obj is None:
-            # Fall back to OS default player (one-shot only, no loop support).
-            _os_open(path)
-            return
-
-        while not stop_event.is_set():
-            try:
-                play_obj = wave_obj.play()
-            except Exception as exc:  # noqa: BLE001
-                log.error("music play() failed: %s", exc)
-                return
-
-            with _AUDIO_LOCK:
-                _ACTIVE_PLAY_OBJECTS.append(play_obj)
-            try:
-                # Poll is_done() manually: simpleaudio's wait_done has no
-                # timeout parameter, so we sleep in short slices to remain
-                # responsive to stop_event.
-                while not stop_event.is_set() and not play_obj.is_done():
-                    stop_event.wait(0.2)
-                if stop_event.is_set():
-                    try:
-                        play_obj.stop()
-                    except Exception:  # noqa: BLE001
-                        pass
-            finally:
-                with _AUDIO_LOCK:
-                    if play_obj in _ACTIVE_PLAY_OBJECTS:
-                        _ACTIVE_PLAY_OBJECTS.remove(play_obj)
-
-            if not loop:
-                return
-    except Exception as exc:  # noqa: BLE001
-        log.exception("music worker crashed: %s", exc)
+# ---------------------------------------------------------------------------
+# Looping music
+# ---------------------------------------------------------------------------
+_music_lock = threading.Lock()
+_music_active = False
 
 
 def play_music(path: str, loop: bool = True, volume: float = 1.0) -> None:
     """Start background music playback.
 
-    ``volume`` is accepted for backward compatibility but ignored - applying
-    gain reliably requires pydub which may not be installed.
+    ``volume`` is accepted for backward compatibility but ignored — MCI
+    volume control is an opt-in feature and we want zero surprises.
     """
     del volume  # unused - kept for API stability
     if not os.path.exists(path):
         raise FileNotFoundError(path)
 
-    stop_music()
+    global _music_active
+    with _music_lock:
+        # Reuse the MCI backend for looping playback. MCI supports a
+        # native 'repeat' flag so we do not need a polling worker thread.
+        if _mci.available and _mci.play(path, repeat=loop):
+            _music_active = True
+            return
 
-    stop_event = threading.Event()
-    worker = threading.Thread(
-        target=_music_worker,
-        args=(path, loop, stop_event),
-        daemon=True,
-        name="audio-music",
-    )
+        # Fallback: just open one-shot. Looping is not supported.
+        if _winsound_play_wav(path) or _os_open(path):
+            _music_active = True
+            return
 
-    with _AUDIO_LOCK:
-        _music_state["thread"] = worker
-        _music_state["stop_event"] = stop_event
-        _music_state["current_path"] = path
-
-    worker.start()
+        log.error("play_music: no backend could play %s", path)
 
 
 def stop_music(timeout: float = 2.0) -> None:
     """Stop any background music. Safe to call when nothing is playing."""
-    with _AUDIO_LOCK:
-        thread = _music_state.get("thread")
-        stop_event = _music_state.get("stop_event")
-        _music_state["thread"] = None
-        _music_state["stop_event"] = None
-        _music_state["current_path"] = None
-
-    if stop_event is not None:
-        stop_event.set()
-
-    if thread is not None and thread.is_alive():
-        thread.join(timeout=timeout)
+    del timeout  # MCI stop is synchronous and instant.
+    global _music_active
+    with _music_lock:
+        try:
+            _mci.stop()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("MCI stop raised: %s", exc)
+        if winsound is not None:
+            try:
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except Exception:  # noqa: BLE001
+                pass
+        _music_active = False
 
 
 def stop_all() -> None:
     """Stop music and any fire-and-forget playback."""
-    stop_music()
+    # MCI only has one alias at a time so stopping it stops everything.
+    try:
+        _mci.stop()
+    except Exception as exc:  # noqa: BLE001
+        log.debug("MCI stop raised: %s", exc)
     if winsound is not None:
         try:
             winsound.PlaySound(None, winsound.SND_PURGE)
         except Exception:  # noqa: BLE001
             pass
-    with _AUDIO_LOCK:
-        for obj in list(_ACTIVE_PLAY_OBJECTS):
-            try:
-                obj.stop()
-            except Exception:  # noqa: BLE001
-                pass
-        _ACTIVE_PLAY_OBJECTS.clear()
+    global _music_active
+    _music_active = False
 
 
 class AudioPlayer:
@@ -328,9 +328,8 @@ class AudioPlayer:
             except Exception:  # noqa: BLE001
                 pass
             raise
-        # Note: tmp file is intentionally leaked into the OS temp dir so
-        # the background player thread can read it. It will be cleaned up
-        # by the OS on reboot.
+        # tmp file intentionally left in the OS temp dir so the MCI
+        # backend can keep reading it; OS cleans it up on reboot.
 
 
 __all__ = [

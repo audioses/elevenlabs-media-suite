@@ -25,12 +25,12 @@ import typing
 import wx
 
 from api import music as music_api
-from api.models import LATEST, selector_choices
+from api.models import selector_choices
 from config import naming, storage
 from ui.audio_player import play_file, play_music, stop_music
 
 
-def _blank_plan() -> typing.Dict[str, typing.Any]:
+def _blank_plan() -> dict[str, typing.Any]:
     return {
         "positive_global_styles": [],
         "negative_global_styles": [],
@@ -48,8 +48,8 @@ class MusicPanel(wx.Panel):
         super().__init__(parent)
         self.job_queue = job_queue
         self.logger = logger
-        self.latest_audio_path: typing.Optional[str] = None
-        self.current_plan: typing.Dict[str, typing.Any] = _blank_plan()
+        self.latest_audio_path: str | None = None
+        self.current_plan: dict[str, typing.Any] = _blank_plan()
 
         self._build_ui()
 
@@ -103,6 +103,32 @@ class MusicPanel(wx.Panel):
         row1.Add(self.respect_sections_chk, flag=wx.ALIGN_CENTER_VERTICAL)
 
         root.Add(row1, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=6)
+
+        row2 = wx.BoxSizer(wx.HORIZONTAL)
+        self.store_inpainting_chk = wx.CheckBox(
+            self, label="Store for &inpainting", name="musicStoreInpainting"
+        )
+        self.store_inpainting_chk.SetToolTip(
+            "Persist the generation server-side for later inpainting (enterprise only)"
+        )
+        row2.Add(self.store_inpainting_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=16)
+
+        self.c2pa_chk = wx.CheckBox(
+            self, label="Sign with &C2PA", name="musicSignC2pa"
+        )
+        self.c2pa_chk.SetToolTip("Sign MP3 output with C2PA provenance metadata")
+        row2.Add(self.c2pa_chk, flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, border=16)
+
+        row2.Add(
+            wx.StaticText(self, label="Seed:"),
+            flag=wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+            border=4,
+        )
+        self.seed_ctrl = wx.TextCtrl(self, value="", size=(90, -1), name="musicSeed")
+        self.seed_ctrl.SetToolTip("Optional integer for reproducible generation")
+        row2.Add(self.seed_ctrl, flag=wx.ALIGN_CENTER_VERTICAL)
+
+        root.Add(row2, flag=wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, border=6)
 
         # ---- Plan editor -----------------------------------------------
         plan_box = wx.StaticBoxSizer(
@@ -221,7 +247,7 @@ class MusicPanel(wx.Panel):
     # ------------------------------------------------------------------
     # Plan <-> UI sync
     # ------------------------------------------------------------------
-    def _plan_from_ui(self) -> typing.Dict[str, typing.Any]:
+    def _plan_from_ui(self) -> dict[str, typing.Any]:
         plan = {
             "positive_global_styles": [
                 s.strip() for s in self.positive_styles_ctrl.GetValue().split(",") if s.strip()
@@ -286,17 +312,21 @@ class MusicPanel(wx.Panel):
     # Section editing
     # ------------------------------------------------------------------
     def _prompt_section(
-        self, initial: typing.Optional[typing.Dict[str, typing.Any]] = None
-    ) -> typing.Optional[typing.Dict[str, typing.Any]]:
+        self, initial: dict[str, typing.Any] | None = None
+    ) -> dict[str, typing.Any] | None:
         initial = initial or {}
-        dlg = wx.Dialog(self, title="Section", size=(400, 240))
+        dlg = wx.Dialog(self, title="Section", size=(400, 280))
         panel = wx.Panel(dlg)
-        grid = wx.FlexGridSizer(4, 2, 6, 6)
+        grid = wx.FlexGridSizer(5, 2, 6, 6)
         grid.AddGrowableCol(1, 1)
 
         def _add(label: str, field: wx.TextCtrl) -> None:
             grid.Add(wx.StaticText(panel, label=label), flag=wx.ALIGN_CENTER_VERTICAL)
             grid.Add(field, flag=wx.EXPAND)
+
+        initial_lines = initial.get("lines") or initial.get("lyrics") or ""
+        if isinstance(initial_lines, (list, tuple)):
+            initial_lines = "\n".join(str(x) for x in initial_lines)
 
         name_ctrl = wx.TextCtrl(panel, value=str(initial.get("section_name") or initial.get("name") or ""))
         duration_ctrl = wx.TextCtrl(panel, value=str(initial.get("duration_ms") or initial.get("duration") or ""))
@@ -304,9 +334,13 @@ class MusicPanel(wx.Panel):
             panel,
             value=", ".join(initial.get("positive_local_styles") or initial.get("styles") or []),
         )
+        neg_styles_ctrl = wx.TextCtrl(
+            panel,
+            value=", ".join(initial.get("negative_local_styles") or []),
+        )
         lyrics_ctrl = wx.TextCtrl(
             panel,
-            value=str(initial.get("lines") or initial.get("lyrics") or ""),
+            value=str(initial_lines),
             style=wx.TE_MULTILINE,
             size=(-1, 60),
         )
@@ -314,7 +348,8 @@ class MusicPanel(wx.Panel):
         _add("Name:", name_ctrl)
         _add("Duration (ms):", duration_ctrl)
         _add("Styles (comma-separated):", styles_ctrl)
-        _add("Lyrics / lines:", lyrics_ctrl)
+        _add("Negative styles (comma-separated):", neg_styles_ctrl)
+        _add("Lyrics / lines (one per line):", lyrics_ctrl)
 
         btns = dlg.CreateButtonSizer(wx.OK | wx.CANCEL)
 
@@ -331,6 +366,7 @@ class MusicPanel(wx.Panel):
             if dlg.ShowModal() != wx.ID_OK:
                 return None
             styles_val = [s.strip() for s in styles_ctrl.GetValue().split(",") if s.strip()]
+            neg_styles_val = [s.strip() for s in neg_styles_ctrl.GetValue().split(",") if s.strip()]
             try:
                 duration_ms = int(duration_ctrl.GetValue().strip() or 0)
             except ValueError:
@@ -339,7 +375,8 @@ class MusicPanel(wx.Panel):
                 "section_name": name_ctrl.GetValue().strip() or "section",
                 "duration_ms": duration_ms,
                 "positive_local_styles": styles_val,
-                "lines": lyrics_ctrl.GetValue(),
+                "negative_local_styles": neg_styles_val,
+                "lines": [ln for ln in lyrics_ctrl.GetValue().splitlines()],
             }
         finally:
             dlg.Destroy()
@@ -518,6 +555,12 @@ class MusicPanel(wx.Panel):
         model = self.model_choice.GetValue()
         force_instrumental = self.instrumental_chk.GetValue()
         respect_sections = self.respect_sections_chk.GetValue()
+        store_for_inpainting = self.store_inpainting_chk.GetValue() or None
+        sign_with_c2pa = self.c2pa_chk.GetValue() or None
+        try:
+            seed_val = int(self.seed_ctrl.GetValue().strip()) if self.seed_ctrl.GetValue().strip() else None
+        except ValueError:
+            seed_val = None
 
         meta = {
             "kind": "music",
@@ -526,6 +569,9 @@ class MusicPanel(wx.Panel):
             "duration_seconds": duration_seconds,
             "force_instrumental": force_instrumental,
             "respect_sections_durations": respect_sections,
+            "store_for_inpainting": bool(store_for_inpainting),
+            "sign_with_c2pa": bool(sign_with_c2pa),
+            "seed": seed_val,
             "composition_plan": plan if use_plan else None,
         }
         prompt_for_name = prompt or ", ".join(plan.get("positive_global_styles", [])) or "music"
@@ -547,6 +593,9 @@ class MusicPanel(wx.Panel):
                 respect_sections_durations=respect_sections,
                 model=model,
                 api_key=api_key,
+                store_for_inpainting=store_for_inpainting,
+                sign_with_c2pa=sign_with_c2pa,
+                seed=seed_val,
             )
             with open(audio_path, "wb") as fh:
                 fh.write(audio_bytes)
@@ -566,7 +615,7 @@ class MusicPanel(wx.Panel):
         wx.MessageBox(f"Music generation failed: {message}", "Error", wx.OK | wx.ICON_ERROR)
         self.generate_btn.Enable()
 
-    def _on_job_success(self, path: typing.Optional[str]) -> None:
+    def _on_job_success(self, path: str | None) -> None:
         self.latest_audio_path = path
         self.status.SetLabel(f"Saved: {os.path.basename(path or '')}")
         self.generate_btn.Enable()

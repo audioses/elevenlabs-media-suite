@@ -27,7 +27,7 @@ from .sdk_client import SDKWrapper
 log = logging.getLogger("elevensdk.api.dialogue")
 
 
-def _build_inputs(entries: typing.Sequence[typing.Mapping[str, str]]) -> typing.List[typing.Any]:
+def _build_inputs(entries: typing.Sequence[typing.Mapping[str, str]]) -> list[typing.Any]:
     if DialogueInput is None:
         # If the SDK class is missing, fall back to plain dicts — the
         # current Python SDK accepts both.
@@ -38,10 +38,15 @@ def _build_inputs(entries: typing.Sequence[typing.Mapping[str, str]]) -> typing.
 def generate_dialogue(
     entries: typing.Sequence[typing.Mapping[str, str]],
     *,
-    model: typing.Optional[str] = None,
+    model: str | None = None,
     output_format: str = "mp3_44100_128",
-    api_key: typing.Optional[str] = None,
-) -> typing.Tuple[bytes, str]:
+    api_key: str | None = None,
+    language_code: str | None = None,
+    settings: typing.Mapping[str, typing.Any] | None = None,
+    pronunciation_dictionary_locators: typing.Sequence[typing.Mapping[str, str]] | None = None,
+    seed: int | None = None,
+    apply_text_normalization: str | None = None,
+) -> tuple[bytes, str]:
     """Render a multi-speaker dialogue.
 
     Args:
@@ -51,6 +56,14 @@ def generate_dialogue(
             (``eleven_v3``) when ``None`` or ``"latest (recommended)"``.
         output_format: One of the SDK's supported audio formats.
         api_key: Optional API key override.
+        language_code: ISO 639-1 code to enforce a language for
+            normalization across all speakers.
+        settings: Model settings dict (e.g. ``{"stability": 0.5}``) for
+            Eleven v3 emotional-range tuning.
+        pronunciation_dictionary_locators: Up to 3 ``{id, version_id}``
+            locators applied to every line.
+        seed: Integer 0-4294967295 for best-effort deterministic sampling.
+        apply_text_normalization: ``"auto"`` | ``"on"`` | ``"off"``.
 
     Returns:
         ``(audio_bytes, content_type)``.
@@ -67,11 +80,23 @@ def generate_dialogue(
     resolved_model = resolve_model("dialogue", model) or LATEST["dialogue"]
     inputs = _build_inputs(entries)
 
-    kwargs: typing.Dict[str, typing.Any] = {
+    kwargs: dict[str, typing.Any] = {
         "inputs": inputs,
         "model_id": resolved_model,
         "output_format": output_format,
     }
+    if language_code:
+        kwargs["language_code"] = language_code
+    if settings:
+        kwargs["settings"] = dict(settings)
+    if pronunciation_dictionary_locators:
+        kwargs["pronunciation_dictionary_locators"] = list(
+            pronunciation_dictionary_locators
+        )
+    if seed is not None:
+        kwargs["seed"] = int(seed)
+    if apply_text_normalization is not None:
+        kwargs["apply_text_normalization"] = apply_text_normalization
 
     try:
         audio_stream = sdk.text_to_dialogue.convert(**kwargs)
@@ -96,9 +121,9 @@ def generate_single_line(
     text: str,
     voice_id: str,
     *,
-    model: typing.Optional[str] = None,
-    api_key: typing.Optional[str] = None,
-) -> typing.Tuple[bytes, str]:
+    model: str | None = None,
+    api_key: str | None = None,
+) -> tuple[bytes, str]:
     """Convenience wrapper: one speaker, one line."""
     return generate_dialogue(
         [{"text": text, "voice_id": voice_id}],
