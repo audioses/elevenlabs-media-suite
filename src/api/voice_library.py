@@ -56,12 +56,20 @@ def get_shared_voices(
     use_cases: typing.Optional[typing.Sequence[str]] = None,
     descriptives: typing.Optional[typing.Sequence[str]] = None,
     featured: typing.Optional[bool] = None,
-    page: int = 1,
-    page_size: int = 30,
+    page: int = 0,
+    page_size: int = 100,
 ) -> typing.Dict[str, typing.Any]:
-    """Query the public voice library with full filter support."""
+    """Query the public voice library with full filter support.
+
+    ``page`` is **0-indexed** (the API defaults to 0); passing 1 here used
+    to silently skip the first page of results. ``page_size`` is clamped to
+    the API maximum of 100. Use the returned ``has_more`` flag to drive
+    pagination, or :func:`get_all_shared_voices` to accumulate every page.
+    """
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
 
+    page = max(0, int(page))
+    page_size = max(1, min(int(page_size), 100))
     kwargs: typing.Dict[str, typing.Any] = {"page": page, "page_size": page_size}
     if search:
         kwargs["search"] = search
@@ -90,13 +98,60 @@ def get_shared_voices(
         return {
             "voices": [_dump_voice(v) for v in voices],
             "total_count": getattr(result, "total_count", len(voices)),
-            "has_more": getattr(result, "has_more", False),
+            "has_more": bool(getattr(result, "has_more", False)),
+            "page": page,
+            "page_size": page_size,
         }
     except ApiError as exc:
         raise RuntimeError(f"Failed to search voice library: {getattr(exc, 'body', exc)}") from exc
     except Exception as exc:  # noqa: BLE001
         log.exception("get_shared_voices failed: %s", exc)
         raise RuntimeError(f"Failed to search voice library: {exc}") from exc
+
+
+def get_all_shared_voices(
+    *,
+    api_key: typing.Optional[str] = None,
+    max_results: int = 200,
+    page_size: int = 100,
+    **filters: typing.Any,
+) -> typing.Dict[str, typing.Any]:
+    """Accumulate shared-library voices across pages up to ``max_results``.
+
+    Walks pages 0, 1, 2, … (keeping ``page_size`` constant so page math
+    stays correct) while the API reports ``has_more`` and we are under the
+    cap. ``**filters`` accepts the same keyword filters as
+    :func:`get_shared_voices` (search, sort, gender, age, accent, language,
+    use_cases, descriptives, featured). Returns the merged list plus the
+    library-wide ``total_count`` and whether more remain past the cap.
+    """
+    page_size = max(1, min(int(page_size), 100))
+    max_results = max(1, int(max_results))
+
+    collected: typing.List[typing.Dict[str, typing.Any]] = []
+    total = 0
+    has_more = True
+    page = 0
+    while has_more and len(collected) < max_results:
+        result = get_shared_voices(
+            api_key=api_key, page=page, page_size=page_size, **filters
+        )
+        batch = result.get("voices", [])
+        if not batch:
+            has_more = False
+            break
+        collected.extend(batch)
+        total = result.get("total_count", len(collected))
+        has_more = result.get("has_more", False)
+        page += 1
+
+    collected = collected[:max_results]
+    return {
+        "voices": collected,
+        "total_count": total,
+        "fetched": len(collected),
+        "has_more": bool(has_more),
+    }
 
 
 def get_voice(voice_id: str, api_key: typing.Optional[str] = None) -> typing.Dict[str, typing.Any]:

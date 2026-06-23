@@ -32,6 +32,10 @@ class VoiceLibraryPanel(wx.Panel):
         self.shared_voices: typing.List[typing.Dict[str, typing.Any]] = []
         self.selected_voice: typing.Optional[typing.Dict[str, typing.Any]] = None
         self._preview_cache: typing.Dict[str, str] = {}
+        # Shared-library pagination state.
+        self._shared_filters: typing.Dict[str, typing.Any] = {}
+        self._shared_page: int = 0
+        self._shared_has_more: bool = False
 
         self._build_ui()
 
@@ -178,6 +182,19 @@ class VoiceLibraryPanel(wx.Panel):
         list_box.Add(self.voice_list, proportion=1, flag=wx.EXPAND)
         root.Add(list_box, proportion=1, flag=wx.EXPAND | wx.ALL, border=6)
 
+        # ---- Load more (public library pagination) ----------------------
+        more_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.load_more_btn = wx.Button(
+            self, label="Load &more results", name="voiceLibraryLoadMore"
+        )
+        self.load_more_btn.SetToolTip(
+            "Fetch the next page of public-library voices (Alt+M)"
+        )
+        self.load_more_btn.Bind(wx.EVT_BUTTON, self._on_load_more)
+        self.load_more_btn.Disable()
+        more_row.Add(self.load_more_btn)
+        root.Add(more_row, flag=wx.LEFT | wx.BOTTOM, border=6)
+
         # ---- Details ----------------------------------------------------
         details_box = wx.StaticBoxSizer(wx.StaticBox(self, label="Voice details"), wx.VERTICAL)
         self.voice_name = wx.StaticText(self, label="Select a voice", name="voiceLibraryName")
@@ -223,6 +240,7 @@ class VoiceLibraryPanel(wx.Panel):
     # ------------------------------------------------------------------
     def _on_source_change(self, _event: wx.Event) -> None:
         if self.mine_rb.GetValue():
+            self.load_more_btn.Disable()
             self._load_user_voices()
         else:
             self._load_shared_voices()
@@ -255,56 +273,76 @@ class VoiceLibraryPanel(wx.Panel):
             self.voice_list.Append(v.get("name", "?"))
         self.status.SetLabel(f"{len(voices)} personal voice(s)")
 
+    def _collect_shared_filters(self) -> typing.Dict[str, typing.Any]:
+        """Read the current filter controls into get_shared_voices kwargs."""
+        use_cases_raw = self.use_cases_ctrl.GetValue().strip()
+        descriptives_raw = self.descriptives_ctrl.GetValue().strip()
+        return {
+            "search": self.search_ctrl.GetValue().strip() or None,
+            "sort": self.sort_choice.GetValue(),
+            "gender": self.gender_choice.GetValue(),
+            "age": self.age_choice.GetValue(),
+            "accent": self.accent_ctrl.GetValue().strip() or None,
+            "language": self.language_ctrl.GetValue().strip() or None,
+            "use_cases": [s.strip() for s in use_cases_raw.split(",") if s.strip()] or None,
+            "descriptives": [s.strip() for s in descriptives_raw.split(",") if s.strip()]
+            or None,
+            "featured": self.featured_chk.GetValue() or None,
+        }
+
     def _load_shared_voices(self) -> None:
+        """Run a fresh public-library search from page 0 (replaces the list)."""
+        self._shared_filters = self._collect_shared_filters()
+        self._shared_page = 0
+        self._fetch_shared(page=0, append=False)
+
+    def _fetch_shared(self, page: int, append: bool) -> None:
         api_key = self._get_api_key()
         if not api_key:
             self.status.SetLabel("API key not configured (open Settings).")
             return
-        self.status.SetLabel("Searching voice library…")
-
-        search = self.search_ctrl.GetValue().strip() or None
-        sort = self.sort_choice.GetValue()
-        gender = self.gender_choice.GetValue()
-        age = self.age_choice.GetValue()
-        accent = self.accent_ctrl.GetValue().strip() or None
-        language = self.language_ctrl.GetValue().strip() or None
-        use_cases_raw = self.use_cases_ctrl.GetValue().strip()
-        use_cases = [s.strip() for s in use_cases_raw.split(",") if s.strip()] or None
-        descriptives_raw = self.descriptives_ctrl.GetValue().strip()
-        descriptives = [s.strip() for s in descriptives_raw.split(",") if s.strip()] or None
-        featured = self.featured_chk.GetValue() or None
+        self.status.SetLabel("Loading more…" if append else "Searching voice library…")
+        self.load_more_btn.Disable()
+        filters = dict(self._shared_filters)
 
         def job_func() -> typing.Any:
             return voice_lib_api.get_shared_voices(
-                api_key=api_key,
-                search=search,
-                sort=sort,
-                gender=gender,
-                age=age,
-                accent=accent,
-                language=language,
-                use_cases=use_cases,
-                descriptives=descriptives,
-                featured=featured,
+                api_key=api_key, page=page, page_size=100, **filters
             )
 
         def on_complete(job: typing.Any) -> None:
             if job.error is not None:
                 wx.CallAfter(self.status.SetLabel, f"Failed: {job.error}")
                 return
-            wx.CallAfter(self._populate_shared_voices, job.result or {})
+            wx.CallAfter(self._populate_shared_voices, job.result or {}, append)
 
         self.job_queue.submit(job_func, callback=on_complete)
 
-    def _populate_shared_voices(self, result: typing.Mapping[str, typing.Any]) -> None:
-        voices = list(result.get("voices", []))
-        self.shared_voices = voices
-        self.voice_list.Clear()
-        for v in voices:
-            label = v.get("name") or v.get("voice_id") or "?"
-            self.voice_list.Append(label)
-        total = result.get("total_count", len(voices))
-        self.status.SetLabel(f"Found {len(voices)} of {total} voice(s)")
+    def _on_load_more(self, _event: wx.Event) -> None:
+        if not self.shared_rb.GetValue() or not self._shared_has_more:
+            return
+        self._shared_page += 1
+        self._fetch_shared(page=self._shared_page, append=True)
+
+    def _populate_shared_voices(
+        self, result: typing.Mapping[str, typing.Any], append: bool = False
+    ) -> None:
+        batch = list(result.get("voices", []))
+        if append:
+            self.shared_voices.extend(batch)
+        else:
+            self.shared_voices = batch
+            self.voice_list.Clear()
+        for v in batch:
+            self.voice_list.Append(v.get("name") or v.get("voice_id") or "?")
+
+        total = result.get("total_count", len(self.shared_voices))
+        self._shared_has_more = bool(result.get("has_more", False))
+        self.load_more_btn.Enable(self._shared_has_more and self.shared_rb.GetValue())
+        more = " — more available (Load more)" if self._shared_has_more else ""
+        self.status.SetLabel(
+            f"Showing {len(self.shared_voices)} of {total} voice(s){more}"
+        )
 
     def _on_search_clicked(self, _event: wx.Event) -> None:
         if self.shared_rb.GetValue():
