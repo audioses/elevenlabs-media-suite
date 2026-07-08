@@ -61,9 +61,9 @@ build = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/OWNER/elevenlabs-media-suite"
-Issues = "https://github.com/OWNER/elevenlabs-media-suite/issues"
-Changelog = "https://github.com/OWNER/elevenlabs-media-suite/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/audioses/elevenlabs-media-suite"
+Issues = "https://github.com/audioses/elevenlabs-media-suite/issues"
+Changelog = "https://github.com/audioses/elevenlabs-media-suite/blob/main/CHANGELOG.md"
 
 [project.gui-scripts]
 elevenlabs-media-suite = "ui.main:main"

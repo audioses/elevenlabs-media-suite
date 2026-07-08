@@ -1,47 +1,32 @@
 # ElevenLabs Media Suite
 
-A native wxPython desktop client for the [ElevenLabs](https://elevenlabs.io)
-API aimed at **sound designers, voice-over creators, and music editors**.
-Every major SDK surface is exposed through an accessible, keyboard-first UI,
-and your API key is stored in the OS keyring.
+An accessible, keyboard-first wxPython desktop app that puts the entire
+[ElevenLabs](https://elevenlabs.io) API in a single window — text-to-speech,
+dialogue, sound effects, music, voice cloning and design, dubbing,
+transcription and more.
 
-**Current version:** `1.1.0` — "Media Suite" release.
+**Version 1.1.0 · [Changelog](CHANGELOG.md) · [MIT licensed](LICENSE)**
 
-## What's new in 1.1
+## Why this exists
 
-- **Latest models by default** — `eleven_v3` for TTS & Dialogue, `music_v1`
-  for Music, `scribe_v2` for STT, `eleven_text_to_sound_v2` for SFX. Every
-  selector exposes a "Latest (recommended)" option that tracks upstream
-  changes automatically.
-- **Fixed subscription crash** — the Settings dialog no longer errors with
-  `'UserClient' object has no attribute 'get_subscription'` on SDK 2.x. A
-  compatibility shim bridges the 1.x and 2.x API shapes transparently.
-- **Multi-speaker Text-to-Dialogue rebuilt from scratch** — each line gets
-  its own voice picker and text box, and the request is sent as
-  `text_to_dialogue.convert(inputs=[DialogueInput, ...])` (the correct 2.x
-  signature — the previous implementation silently fell back to plain TTS).
-- **Meaningful asset filenames** — generated sound effects, music, voices
-  and dialogues are now saved as e.g. `fire_ambient-001-a1b2c3.mp3`. Each
-  file comes with a JSON sidecar recording prompt, model, voice settings,
-  duration, and (for music) the full composition plan.
-- **Music composition plan editor** — the `sdk.music.composition_plan`
-  output is finally used: create a plan from a prompt, edit sections (name,
-  duration, styles, lyrics) and positive/negative global styles, save/load
-  plans as JSON, and **remix from an existing plan**. Instrumental toggle
-  and respect-section-durations flag are both exposed.
-- **Voice discovery** — the Voice Library tab grows filters for gender,
-  age, accent, language, use cases and descriptives. Previews download and
-  play inline (SSRF-guarded to the ElevenLabs CDN), and one-click buttons
-  route a selected voice to the TTS or Dialogue tab.
-- **SFX enhancements** — seamless-loop flag, output format picker, and
-  multi-take generation (1–10 takes per click) with numbered filenames.
-- **Unified navigation** — the feature selector combobox is the single
-  source of truth. The old `wx.Notebook` tab strip (which showed BOTH a
-  combobox AND tabs at once) has been replaced with a tab-less
-  `wx.Simplebook` so there's only one way to switch features — fixing the
-  "UI is flaky" perception.
-- **Tests work again** — the previously broken test suite now collects and
-  runs (51 legacy tests + 13 new ones = 64/64 green).
+The ElevenLabs web console is great — until you're churning out fifty takes,
+juggling voices across a dozen different features, or driving the whole thing
+from the keyboard with a screen reader. This wraps the same SDK in a native
+desktop client built for **sound designers, voice-over artists, and music
+editors** who'd rather work at the speed of a local app:
+
+- **Every feature is one combobox away.** No tab-strip maze — a single
+  feature selector swaps the panel in place.
+- **Every output names itself.** Generations are saved as
+  `fire_ambient-001-a1b2c3.mp3` with a JSON sidecar recording the prompt,
+  model, settings, and (for music) the full composition plan — so you can
+  still find that one take six months from now.
+- **Nothing blocks.** Long renders run on a background job queue; the UI and
+  your screen reader stay responsive.
+- **Accessibility is the design, not a bolt-on.** Labelled controls,
+  accelerator keys, and a predictable focus order throughout.
+- **Your key stays yours.** The API key lives in the OS keyring, never on
+  disk in plain text.
 
 ## Features
 
@@ -161,7 +146,7 @@ src/
   ui/               - wxPython app, main window, tabs
     tabs/           - One panel class per feature
   workers/          - Background JobQueue
-tests/              - pytest modules (64 tests)
+tests/              - pytest modules
 docs/               - Historical design notes (plan.md, etc.)
 .github/
   workflows/
@@ -195,7 +180,7 @@ pytest
 pytest --cov=src --cov-report=term-missing
 ```
 
-All 64 tests should pass. New unit tests cover:
+The full suite should pass. Unit tests cover:
 
 - Asset naming helper (slugify, counter increment, category guard, sidecar)
 - User/subscription compatibility shim (both 1.x and 2.x SDK shapes)
@@ -228,4 +213,8 @@ the main window.
 
 ## License
 
-Prototype for demonstration purposes. No license attached.
+[MIT](LICENSE) © ElevenLabs Media Suite contributors. Do what you like;
+just keep the notice.
+
+> Not affiliated with or endorsed by ElevenLabs. "ElevenLabs" is a
+> trademark of its respective owner; this is an independent client.
