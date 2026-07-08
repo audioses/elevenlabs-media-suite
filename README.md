@@ -5,7 +5,7 @@ An accessible, keyboard-first wxPython desktop app that puts the entire
 dialogue, sound effects, music, voice cloning and design, dubbing,
 transcription and more.
 
-**Version 1.1.0 · [Changelog](CHANGELOG.md) · [MIT licensed](LICENSE)**
+**Version 1.2.0 · [Changelog](CHANGELOG.md) · [MIT licensed](LICENSE)**
 
 ## Why this exists
 

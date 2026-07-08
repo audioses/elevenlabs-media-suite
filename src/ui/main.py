@@ -48,7 +48,7 @@ from ui.windows import SettingsDialog  # noqa: E402
 from workers.job_queue import JobQueue  # noqa: E402
 
 APP_TITLE = "ElevenLabs Media Suite"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 
 # Feature registry: key -> (display name, panel class, uses_client flag)

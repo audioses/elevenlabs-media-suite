@@ -1,37 +1,77 @@
 name: Release
 
-# Tag-triggered release workflow.
+# Release workflow — driven by the version in pyproject.toml.
 #
-# To cut a release:
-#   1. Bump the version in pyproject.toml and src/ui/main.py.
+# To cut a release, just bump the version and push to main:
+#   1. Bump `version` in pyproject.toml (and APP_VERSION in src/ui/main.py).
 #   2. Update CHANGELOG.md.
-#   3. git tag v1.1.0 && git push origin v1.1.0
+#   3. git push origin main
 #
-# This workflow then:
-#   - builds the Windows PyInstaller bundle,
-#   - zips it,
-#   - creates a GitHub Release from the tag,
-#   - attaches the zip as a downloadable asset.
+# On every push to main the `tag` job reads the pyproject version. If no
+# matching `vX.Y.Z` tag exists yet, it creates and pushes one, then the
+# `build-windows` job builds the PyInstaller bundle, zips it, and creates a
+# GitHub Release with the zip attached. If the tag already exists (e.g. a
+# docs-only commit), nothing is released.
+#
+# Pushing a `vX.Y.Z` tag by hand, or running the workflow manually, also
+# triggers a build without the auto-tag step.
 #
 # macOS / Linux jobs are stubbed out below and can be enabled once
 # you have signing / GTK CI sorted.
 
 on:
   push:
+    branches: [main]
     tags:
       - "v*.*.*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v1.1.0)"
+        description: "Tag to release (e.g. v1.2.0)"
         required: true
 
 permissions:
   contents: write
 
 jobs:
+  tag:
+    name: Auto-tag from pyproject version
+    # Only on a branch push to main — skipped for manual tag pushes / dispatch.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      should_release: ${{ steps.tag.outputs.should_release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version and tag if new
+        id: tag
+        run: |
+          VERSION=$(grep -m1 -E '^version = ' pyproject.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v$VERSION"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists — nothing to release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Creating and pushing $TAG."
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "$TAG"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-windows:
     name: Build Windows bundle
+    needs: tag
+    # Build when: a new tag was just created on main push, OR a tag was
+    # pushed by hand / the workflow was dispatched (tag job skipped then).
+    if: >-
+      always() && !cancelled() &&
+      (needs.tag.result == 'skipped' || needs.tag.outputs.should_release == 'true')
     runs-on: windows-latest
 
     steps:
@@ -65,8 +105,10 @@ jobs:
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             TAG="${{ github.event.inputs.tag }}"
-          else
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ needs.tag.outputs.tag }}"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"

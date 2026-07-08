@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "elevenlabs-media-suite"
-version = "1.1.0"
+version = "1.2.0"
 description = "Accessible wxPython desktop client for the ElevenLabs API — sound design, voice-over, music editing."
 readme = "README.md"
 license = { file = "LICENSE" }
