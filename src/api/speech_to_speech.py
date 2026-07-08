@@ -48,12 +48,16 @@ def convert(
     api_key = getattr(client, "api_key", None)
     sdk = SDKWrapper.get_instance(api_key=api_key).sdk
 
-    vs_obj: VoiceSettings | None = None
+    # The SDK's speech_to_speech.convert is a multipart request: voice_settings
+    # must be a JSON-encoded string, not a VoiceSettings object / dict.
+    vs_json: str | None = None
     if voice_settings:
         try:
-            vs_obj = VoiceSettings(**dict(voice_settings))
+            vs_json = VoiceSettings(**dict(voice_settings)).model_dump_json(
+                exclude_none=True
+            )
         except Exception:  # noqa: BLE001
-            vs_obj = None
+            vs_json = None
 
     try:
         with open(audio_file_path, "rb") as audio_file:
@@ -63,8 +67,8 @@ def convert(
                 "model_id": model_id,
                 "output_format": output_format,
             }
-            if vs_obj is not None:
-                kwargs["voice_settings"] = vs_obj
+            if vs_json is not None:
+                kwargs["voice_settings"] = vs_json
             if seed is not None:
                 kwargs["seed"] = int(seed)
             if remove_background_noise is not None:
