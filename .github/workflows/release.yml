@@ -51,6 +51,8 @@ jobs:
       - name: Read version and tag if new
         id: tag
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           VERSION=$(grep -m1 -E '^version = ' pyproject.toml | sed -E 's/.*"([^"]+)".*/\1/')
           TAG="v$VERSION"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
